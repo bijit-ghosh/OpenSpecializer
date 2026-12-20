@@ -1,0 +1,29 @@
+name: Release
+
+# Promotion to production: a tag on main that has passed the readiness gate builds the
+# wheel and the container image. Nothing is published unless every gate is green.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  gate-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e ".[dev,otel]" build
+      - run: python scripts/production_readiness.py --json readiness-report.json
+      - run: python -m build
+      - run: docker build -t openspecializer:${{ github.ref_name }} .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/
+            readiness-report.json

@@ -1,0 +1,96 @@
+{
+  "$defs": {
+    "State": {
+      "enum": [
+        "INGEST",
+        "HYGIENE",
+        "BASELINE_EVAL",
+        "ADAPT_APO",
+        "ADAPT_LORA",
+        "ADAPT_DPO",
+        "SHADOW_EVAL",
+        "GATE_REVIEW",
+        "ROUTE_PROMOTE",
+        "MONITOR",
+        "COMPLETED",
+        "ROLLED_BACK",
+        "FAILED"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "minimum": 0,
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "from_state": {
+      "$ref": "#/$defs/State"
+    },
+    "input_artifacts": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Input Artifacts",
+      "type": "object"
+    },
+    "output_artifacts": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Output Artifacts",
+      "type": "object"
+    },
+    "prev_hash": {
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "reason": {
+      "title": "Reason",
+      "type": "string"
+    },
+    "record_hash": {
+      "default": "",
+      "title": "Record Hash",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "to_state": {
+      "$ref": "#/$defs/State"
+    },
+    "verdict_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verdict Id"
+    }
+  },
+  "required": [
+    "seq",
+    "run_id",
+    "from_state",
+    "to_state",
+    "attempt",
+    "reason",
+    "prev_hash"
+  ],
+  "title": "TransitionRecord",
+  "type": "object"
+}

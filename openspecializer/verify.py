@@ -1,0 +1,83 @@
+"""Offline verification of a run directory: hash chain, verdict signatures, artifact integrity,
+and bit-for-bit reproducibility by replay."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from openspecializer.core.artifacts import ArtifactStore
+from openspecializer.core.errors import IntegrityError
+from openspecializer.core.schemas import RunConfig, SignedVerdict
+from openspecializer.core.signing import SigningKey, VerifyingKey
+from openspecializer.core.state_machine import StateMachine
+
+
+@dataclass
+class VerifyReport:
+    run_id: str
+    transitions: int
+    final_state: str
+    head_hash: str
+    verdicts_verified: int
+    artifacts_verified: int
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def verify_run_dir(run_dir: str | Path, verifying_key: VerifyingKey | None = None) -> VerifyReport:
+    d = Path(run_dir)
+    cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+    key = verifying_key or VerifyingKey.from_bytes(
+        bytes.fromhex((d / "auditor_pubkey.hex").read_text().strip())
+    )
+    errors: list[str] = []
+    sm = StateMachine(cfg.run_id, key, d / "transitions.jsonl")  # verifies the hash chain
+    verdicts = {}
+    for vf in sorted((d / "verdicts").glob("*.json")) if (d / "verdicts").exists() else []:
+        v = SignedVerdict.model_validate_json(vf.read_text())
+        try:
+            from openspecializer.auditor.auditor import verify_verdict
+
+            verify_verdict(v, key)
+            verdicts[v.verdict_id] = v
+        except IntegrityError as exc:
+            errors.append(f"{vf.name}: {exc}")
+    for rec in sm.records:
+        if rec.verdict_id and rec.verdict_id not in verdicts:
+            errors.append(f"transition {rec.seq} references missing/invalid verdict {rec.verdict_id}")
+    store = ArtifactStore(d / "artifacts")
+    n_art = 0
+    for aid in sorted(set(sm.bindings().values())):
+        try:
+            store.get_payload(store.get(aid).payload_sha256)
+            n_art += 1
+        except IntegrityError as exc:
+            errors.append(str(exc))
+    return VerifyReport(
+        cfg.run_id, len(sm.records), sm.state.value, sm.head_hash, len(verdicts), n_art, errors
+    )
+
+
+def replay(run_dir: str | Path, auditor_key: SigningKey, base_dir: str | Path = ".") -> tuple[bool, str, str]:
+    """Re-execute a run from its immutable config in a scratch dir and compare head hashes."""
+    from openspecializer.engine import Engine
+
+    d = Path(run_dir)
+    cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+    original = StateMachine(cfg.run_id, auditor_key.verifying_key, d / "transitions.jsonl").head_hash
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        Engine(cfg, tmp, auditor_key=auditor_key, base_dir=base_dir) as eng,
+    ):
+        result = eng.run()
+    return result.head_hash == original, original, result.head_hash
+
+
+def dump(report: VerifyReport) -> str:
+    return json.dumps({**report.__dict__, "ok": report.ok}, indent=2, sort_keys=True)

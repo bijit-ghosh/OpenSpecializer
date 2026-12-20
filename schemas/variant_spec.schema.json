@@ -1,0 +1,163 @@
+{
+  "$defs": {
+    "BaseModelPin": {
+      "additionalProperties": false,
+      "description": "Strict base-model version pin. Adapters are only valid against this exact pin.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Immutable revision (commit SHA / tag).",
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "weights_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Weights Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "weights_sha256"
+      ],
+      "title": "BaseModelPin",
+      "type": "object"
+    },
+    "LowRankDelta": {
+      "additionalProperties": false,
+      "properties": {
+        "A": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "A",
+          "type": "array"
+        },
+        "B": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "title": "B",
+          "type": "array"
+        },
+        "base_model": {
+          "$ref": "#/$defs/BaseModelPin"
+        },
+        "rank": {
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "scale": {
+          "title": "Scale",
+          "type": "number"
+        }
+      },
+      "required": [
+        "rank",
+        "scale",
+        "A",
+        "B",
+        "base_model"
+      ],
+      "title": "LowRankDelta",
+      "type": "object"
+    },
+    "PromptSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "exemplars": {
+          "default": [],
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "title": "Exemplars",
+          "type": "array"
+        },
+        "instruction": {
+          "default": "",
+          "title": "Instruction",
+          "type": "string"
+        }
+      },
+      "title": "PromptSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Everything needed to reconstruct a specialized model, by value.",
+  "properties": {
+    "base_model": {
+      "$ref": "#/$defs/BaseModelPin"
+    },
+    "dpo": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LowRankDelta"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Labels",
+      "type": "array"
+    },
+    "lora": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LowRankDelta"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "prompt": {
+      "$ref": "#/$defs/PromptSpec",
+      "default": {
+        "exemplars": [],
+        "instruction": ""
+      }
+    },
+    "tier": {
+      "default": "standard",
+      "title": "Tier",
+      "type": "string"
+    }
+  },
+  "required": [
+    "base_model",
+    "labels"
+  ],
+  "title": "VariantSpec",
+  "type": "object"
+}

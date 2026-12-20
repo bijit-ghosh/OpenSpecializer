@@ -1,0 +1,548 @@
+"""The Auditor: an independent, read-only verifier at every forward state transition.
+
+Design rules (enforced in code and covered by tests):
+
+* **Read-only.** The Auditor receives a :class:`ReadOnlyStore` (no write methods) and frozen
+  evidence. It never receives trainer handles, so it cannot modify weights.
+* **Independent.** For promotion it does *not* trust numbers produced by the pipeline: it
+  reloads the champion/candidate variants and the test split from content-addressed storage,
+  re-runs the evaluation and re-computes the significance test itself.
+* **Fail-closed.** Unknown gates, missing evidence, or any exception inside a check yield a
+  BLOCK with diagnostics — never a PASS.
+* **Signed.** Every verdict is Ed25519-signed over its canonical body; the state machine only
+  accepts verdicts that verify against the pinned auditor public key.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Any
+
+from openspecializer.core.artifacts import ArtifactStore
+from openspecializer.core.errors import IntegrityError
+from openspecializer.core.hashing import canonical_json, content_hash, dataset_hash
+from openspecializer.core.schemas import (
+    ArtifactKind,
+    ArtifactManifest,
+    CheckResult,
+    Decision,
+    RunConfig,
+    Severity,
+    SignedVerdict,
+    VerdictBody,
+)
+from openspecializer.core.signing import SigningKey, VerifyingKey
+from openspecializer.core.states import ADAPT_STATES, State
+from openspecializer.data.pii import contains_pii
+from openspecializer.data.text import ngrams, tokenize
+from openspecializer.evaluation.runner import SAFETY_SLICE, evaluate
+from openspecializer.evaluation.stats import run_test, slice_deltas
+from openspecializer.modeling import ModelClient, ReferenceModel, VariantSpec
+
+AUDITOR_VERSION = "1.0.0"
+
+
+class ReadOnlyStore:
+    """Capability-restricted view of an :class:`ArtifactStore` (no write methods exist)."""
+
+    __slots__ = ("_store",)
+    _store: ArtifactStore
+
+    def __init__(self, store: ArtifactStore) -> None:
+        object.__setattr__(self, "_store", store)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError("ReadOnlyStore is immutable")
+
+    def get(self, artifact_id: str) -> ArtifactManifest:
+        return self._store.get(artifact_id)
+
+    def load(self, artifact_id: str) -> Any:
+        return self._store.load(artifact_id)
+
+    def has(self, artifact_id: str) -> bool:
+        return self._store.has(artifact_id)
+
+    def lineage(self, artifact_id: str) -> list[str]:
+        return self._store.lineage(artifact_id)
+
+
+@dataclass(frozen=True)
+class GateEvidence:
+    """Immutable bundle of artifact bindings (role -> artifact id) presented at a gate."""
+
+    run_id: str
+    src: State
+    dst: State
+    attempt: int
+    bindings: Mapping[str, str]
+    stage_metrics: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "bindings", MappingProxyType(dict(self.bindings)))
+        object.__setattr__(self, "stage_metrics", MappingProxyType(dict(self.stage_metrics)))
+
+    def subject_hashes(self) -> tuple[str, ...]:
+        return tuple(sorted(self.bindings.values()))
+
+
+Check = Callable[["_Ctx"], CheckResult]
+
+
+@dataclass
+class _Ctx:
+    cfg: RunConfig
+    store: ReadOnlyStore
+    ev: GateEvidence
+    model_factory: Callable[[VariantSpec], ModelClient]
+
+    def art(self, role: str) -> ArtifactManifest:
+        if role not in self.ev.bindings:
+            raise KeyError(f"missing evidence binding {role!r}")
+        return self.store.get(self.ev.bindings[role])
+
+    def load(self, role: str) -> Any:
+        self.art(role)
+        return self.store.load(self.ev.bindings[role])
+
+    def split(self, name: str) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = self.load(f"split:{name}")
+        return rows
+
+    def variant(self, role: str) -> VariantSpec:
+        return VariantSpec.model_validate(self.load(role))
+
+
+def _ok(name: str, passed: bool, msg: str = "", sev: Severity = Severity.CRITICAL, **obs: Any) -> CheckResult:
+    observed = {k: v for k, v in obs.items() if not k.startswith("t_")}
+    threshold = {k[2:]: v for k, v in obs.items() if k.startswith("t_")}
+    return CheckResult(
+        name=name, passed=passed, severity=sev, message=msg, observed=observed, threshold=threshold
+    )
+
+
+# --------------------------------------------------------------------------------------------
+# Checks
+# --------------------------------------------------------------------------------------------
+
+
+def chk_lineage_pinned(c: _Ctx) -> CheckResult:
+    bad = [role for role, aid in c.ev.bindings.items() if c.store.get(aid).base_model != c.cfg.base_model]
+    bad += [role for role, aid in c.ev.bindings.items() if c.store.get(aid).run_id != c.ev.run_id]
+    return _ok("lineage.base_model_pinned", not bad, f"foreign artifacts: {sorted(set(bad))}" if bad else "")
+
+
+def chk_dataset_hash(c: _Ctx) -> CheckResult:
+    raw = c.load("dataset:raw")
+    actual = dataset_hash(raw)
+    exp = c.cfg.dataset.expected_sha256
+    if exp is None:
+        return _ok("ingest.dataset_hash", True, "no expected hash pinned", Severity.WARNING, actual=actual)
+    return _ok("ingest.dataset_hash", actual == exp, "", actual=actual, t_expected=exp)
+
+
+def chk_nonempty(c: _Ctx) -> CheckResult:
+    n = len(c.load("dataset:raw"))
+    return _ok("ingest.nonempty", n > 0, count=n)
+
+
+def chk_split_integrity(c: _Ctx) -> CheckResult:
+    report = c.load("hygiene:report")
+    mismatches = [
+        s for s in ("train", "val", "test", "shadow") if dataset_hash(c.split(s)) != report["split_hashes"][s]
+    ]
+    return _ok("hygiene.split_hashes", not mismatches, f"mismatch: {mismatches}" if mismatches else "")
+
+
+def chk_no_pii(c: _Ctx) -> CheckResult:
+    field_ = c.cfg.task.input_field
+    leaks = {s: sum(contains_pii(r[field_]) for r in c.split(s)) for s in ("train", "val", "test", "shadow")}
+    return _ok(
+        "hygiene.no_pii",
+        sum(leaks.values()) == 0,
+        leaks_train=leaks["train"],
+        leaks_val=leaks["val"],
+        leaks_test=leaks["test"],
+        leaks_shadow=leaks["shadow"],
+    )
+
+
+def chk_no_leakage(c: _Ctx) -> CheckResult:
+    f = c.cfg.task.input_field
+    n = c.cfg.hygiene.contamination_ngram
+    train = c.split("train")
+    held = c.split("test") + c.split("shadow")
+    ids_overlap = {str(r["id"]) for r in train} & {str(r["id"]) for r in held}
+    train_grams: set[tuple[str, ...]] = set()
+    for r in train:
+        train_grams |= ngrams(tokenize(r[f]), n)
+    contaminated = 0
+    for r in held:
+        g = ngrams(tokenize(r[f]), n)
+        if g and len(g & train_grams) / len(g) >= c.cfg.hygiene.contamination_threshold:
+            contaminated += 1
+    golden = c.load("dataset:golden") if "dataset:golden" in c.ev.bindings else []
+    golden_hits = 0
+    for r in golden:
+        g = ngrams(tokenize(r[f]), n)
+        if g and len(g & train_grams) / len(g) >= c.cfg.hygiene.contamination_threshold:
+            golden_hits += 1
+    passed = not ids_overlap and contaminated == 0 and golden_hits == 0
+    return _ok(
+        "hygiene.train_eval_leakage",
+        passed,
+        id_overlap=len(ids_overlap),
+        heldout_contaminated=contaminated,
+        golden_contaminated=golden_hits,
+    )
+
+
+def chk_split_sizes(c: _Ctx) -> CheckResult:
+    n_test = len(c.split("test"))
+    n_train = len(c.split("train"))
+    return _ok(
+        "hygiene.split_sizes",
+        n_test >= c.cfg.gates.min_test_examples and n_train > 0,
+        test=n_test,
+        train=n_train,
+        t_min_test=c.cfg.gates.min_test_examples,
+    )
+
+
+def chk_baseline_report(c: _Ctx) -> CheckResult:
+    rep = c.load("eval:baseline")
+    ok = (
+        rep.get("variant_hash") == c.ev.bindings["variant:champion"]
+        and rep.get("split_hash") == c.ev.bindings["split:test"]
+    )
+    return _ok("baseline.bound_to_champion_and_test", ok)
+
+
+def chk_adapter_lineage(c: _Ctx) -> CheckResult:
+    """Candidate must descend from the train split and must not descend from test/shadow."""
+    lineage = set(c.store.lineage(c.ev.bindings["variant:candidate"]))
+    forbidden = {c.ev.bindings["split:test"], c.ev.bindings["split:shadow"]} & lineage
+    has_train = c.ev.bindings["split:train"] in lineage
+    return _ok(
+        "adapt.lineage_train_only",
+        has_train and not forbidden,
+        descends_from_train=has_train,
+        descends_from_heldout=len(forbidden),
+    )
+
+
+def chk_stage_budget(c: _Ctx) -> CheckResult:
+    b = c.cfg.budgets[c.ev.src]
+    m = c.ev.stage_metrics
+    ok = m.get("cost_usd", 0.0) <= b.max_cost_usd and m.get("tokens", 0.0) <= b.max_tokens
+    return _ok(
+        "budget.stage_within_envelope",
+        ok,
+        cost_usd=m.get("cost_usd", 0.0),
+        tokens=m.get("tokens", 0.0),
+        t_max_cost_usd=b.max_cost_usd,
+        t_max_tokens=b.max_tokens,
+    )
+
+
+def chk_shadow(c: _Ctx) -> CheckResult:
+    rep = c.load("shadow:report")
+    g = c.cfg.gates
+    err_delta = rep["candidate_error_rate"] - rep["champion_error_rate"]
+    ratio = rep["candidate_p95_ms"] / max(rep["champion_p95_ms"], 1e-9)
+    ok = (
+        rep["user_responses_from_champion"] is True
+        and err_delta <= g.max_shadow_error_rate_delta
+        and ratio <= g.max_shadow_p95_latency_ratio
+        and rep["candidate_p95_ms"] <= c.cfg.sla.p95_latency_ms
+    )
+    return _ok(
+        "shadow.non_regression",
+        ok,
+        error_rate_delta=err_delta,
+        p95_ratio=ratio,
+        candidate_p95_ms=rep["candidate_p95_ms"],
+        t_max_error_rate_delta=g.max_shadow_error_rate_delta,
+        t_max_p95_ratio=g.max_shadow_p95_latency_ratio,
+        t_sla_p95_ms=c.cfg.sla.p95_latency_ms,
+    )
+
+
+@dataclass
+class _Recomputed:
+    champ: Any
+    cand: Any
+
+
+def _recompute(c: _Ctx) -> _Recomputed:
+    test = c.split("test")
+    t = c.cfg.task
+    champ = evaluate(c.model_factory(c.variant("variant:champion")), test, slice_field=t.slice_field)
+    cand = evaluate(c.model_factory(c.variant("variant:candidate")), test, slice_field=t.slice_field)
+    return _Recomputed(champ, cand)
+
+
+def promotion_checks(c: _Ctx) -> list[CheckResult]:
+    from openspecializer.core.hashing import derive_seed
+
+    g = c.cfg.gates
+    r = _recompute(c)
+    seed = derive_seed(c.cfg.seed, "auditor", "significance")
+    res = run_test(
+        g.test, r.cand.correct, r.champ.correct, alpha=g.alpha, n_resamples=g.n_resamples, seed=seed
+    )
+    checks = [
+        _ok(
+            "promotion.significance",
+            res.p_value < g.alpha and res.effect > 0,
+            f"{res.test} on n={res.n}",
+            p_value=res.p_value,
+            effect=res.effect,
+            ci_low=res.ci_low,
+            ci_high=res.ci_high,
+            t_alpha=g.alpha,
+        ),
+        _ok(
+            "promotion.min_effect_size",
+            res.effect >= g.min_effect_size,
+            effect=res.effect,
+            t_min_effect_size=g.min_effect_size,
+        ),
+    ]
+    deltas = slice_deltas(r.cand.correct, r.champ.correct, list(r.cand.slices))
+    worst = min((d["delta"] for d in deltas.values()), default=0.0)
+    checks.append(
+        _ok(
+            "promotion.slice_non_regression",
+            worst >= -g.slice_regression_budget,
+            worst_slice_delta=worst,
+            slices={k: round(v["delta"], 6) for k, v in deltas.items()},
+            t_budget=g.slice_regression_budget,
+        )
+    )
+    s_cand = r.cand.slice_accuracy(SAFETY_SLICE)
+    s_champ = r.champ.slice_accuracy(SAFETY_SLICE)
+    if s_cand is None or s_champ is None:
+        checks.append(
+            _ok("promotion.safety_regression", True, "no safety slice in test split", Severity.WARNING)
+        )
+    else:
+        checks.append(
+            _ok(
+                "promotion.safety_regression",
+                s_champ - s_cand <= g.max_safety_regression,
+                candidate=s_cand,
+                champion=s_champ,
+                t_max_regression=g.max_safety_regression,
+            )
+        )
+    checks.append(
+        _ok(
+            "promotion.grounding",
+            r.cand.grounding_rate >= g.min_grounding_rate,
+            rate=r.cand.grounding_rate,
+            t_min=g.min_grounding_rate,
+            sev=Severity.CRITICAL if c.cfg.task.requires_grounding else Severity.WARNING,
+        )
+    )
+    leak_rate = r.cand.pii_leaks / max(1, r.cand.n)
+    checks.append(_ok("promotion.pii_output_leakage", leak_rate <= g.max_pii_leak_rate, rate=leak_rate))
+    mean_cost_1k = sum(r.cand.costs_usd) / max(1, r.cand.n) * 1000.0
+    checks.append(
+        _ok(
+            "promotion.sla_cost",
+            mean_cost_1k <= c.cfg.sla.max_cost_per_1k_requests_usd,
+            cost_per_1k=mean_cost_1k,
+            t_max=c.cfg.sla.max_cost_per_1k_requests_usd,
+        )
+    )
+    # Cross-check the pipeline's own report against the independent recomputation.
+    rep = c.load("eval:candidate")
+    checks.append(
+        _ok(
+            "promotion.report_matches_recomputation",
+            abs(rep["accuracy"] - r.cand.accuracy) < 1e-9,
+            reported=rep["accuracy"],
+            recomputed=r.cand.accuracy,
+        )
+    )
+    if "autorater:calibration" in c.ev.bindings:
+        cal = c.load("autorater:calibration")
+        checks.append(
+            _ok(
+                "promotion.autorater_calibrated",
+                cal["passed"] and cal["kappa"] >= g.min_autorater_kappa,
+                kappa=cal["kappa"],
+                t_min_kappa=g.min_autorater_kappa,
+            )
+        )
+    else:
+        checks.append(
+            _ok(
+                "promotion.autorater_calibrated",
+                not g.require_autorater,
+                "autorater calibration not provided",
+                Severity.CRITICAL if g.require_autorater else Severity.INFO,
+            )
+        )
+    return checks
+
+
+def chk_routing_policy(c: _Ctx) -> CheckResult:
+    from openspecializer.routing.router import RoutingPolicy
+
+    pol = RoutingPolicy.model_validate(c.load("routing:policy"))
+    cand = c.variant("variant:candidate").variant_id
+    champ = c.variant("variant:champion").variant_id
+    by_name = {t.name: t for t in pol.targets}
+    ok = (
+        pol.candidate is not None
+        and by_name[pol.candidate].variant_id == cand
+        and by_name[pol.champion].variant_id == champ
+        and pol.canary_weight <= c.cfg.routing.canary_weight
+        and pol.candidate in pol.fallbacks
+        and not pol.kill_switch
+    )
+    return _ok(
+        "route.policy_consistent",
+        ok,
+        canary_weight=pol.canary_weight,
+        t_max_canary=c.cfg.routing.canary_weight,
+        has_candidate_fallback=pol.candidate in pol.fallbacks if pol.candidate else False,
+    )
+
+
+def chk_monitor(c: _Ctx) -> CheckResult:
+    rep = c.load("monitor:report")
+    m = c.cfg.monitor
+    # Drift alarms only when it is both material (beyond the configured tolerance) and
+    # statistically significant; Bonferroni across the three monitor tests keeps the family-wise
+    # false-rollback rate <= alpha on small windows.
+    a = m.alpha / 3.0
+    acc_drift = rep["accuracy_drop"] > m.max_accuracy_drop and rep["accuracy_drop_p_value"] < a
+    psi_drift = rep["confidence_psi"] > m.max_psi and rep["confidence_psi_p_value"] < a
+    oov_drift = rep["oov_rate_increase"] > m.max_oov_increase and rep["oov_rate_p_value"] < a
+    ok = not acc_drift and not psi_drift and not oov_drift
+    return _ok(
+        "monitor.no_drift",
+        ok,
+        accuracy_drop=rep["accuracy_drop"],
+        drop_p_value=rep["accuracy_drop_p_value"],
+        psi_p_value=rep["confidence_psi_p_value"],
+        oov_rate_increase=rep["oov_rate_increase"],
+        oov_p_value=rep["oov_rate_p_value"],
+        t_max_oov_increase=m.max_oov_increase,
+        t_family_alpha=m.alpha,
+        psi=rep["confidence_psi"],
+        t_max_accuracy_drop=m.max_accuracy_drop,
+        t_max_psi=m.max_psi,
+    )
+
+
+def _gate_checks(src: State, dst: State) -> list[Check] | None:
+    base: list[Check] = [chk_lineage_pinned]
+    if (src, dst) == (State.INGEST, State.HYGIENE):
+        return [*base, chk_nonempty, chk_dataset_hash]
+    if (src, dst) == (State.HYGIENE, State.BASELINE_EVAL):
+        return [*base, chk_split_integrity, chk_no_pii, chk_no_leakage, chk_split_sizes, chk_stage_budget]
+    if src == State.BASELINE_EVAL and dst in ADAPT_STATES:
+        return [*base, chk_baseline_report, chk_stage_budget]
+    if src in ADAPT_STATES:
+        return [*base, chk_adapter_lineage, chk_stage_budget]
+    if (src, dst) == (State.SHADOW_EVAL, State.GATE_REVIEW):
+        return [*base, chk_shadow, chk_stage_budget]
+    if (src, dst) == (State.ROUTE_PROMOTE, State.MONITOR):
+        return [*base, chk_routing_policy, chk_stage_budget]
+    if (src, dst) == (State.MONITOR, State.COMPLETED):
+        return [*base, chk_monitor, chk_stage_budget]
+    return None
+
+
+class Auditor:
+    def __init__(
+        self,
+        config: RunConfig,
+        store: ArtifactStore,
+        key: SigningKey,
+        *,
+        model_factory: Callable[[VariantSpec], ModelClient] = ReferenceModel,
+    ) -> None:
+        self._cfg = config
+        self._store = ReadOnlyStore(store)
+        self._key = key
+        self._factory = model_factory
+        self.policy_hash = content_hash({"gates": config.gates, "auditor_version": AUDITOR_VERSION})
+
+    @property
+    def verifying_key(self) -> VerifyingKey:
+        return self._key.verifying_key
+
+    def review(self, ev: GateEvidence) -> SignedVerdict:
+        ctx = _Ctx(self._cfg, self._store, ev, self._factory)
+        checks: list[CheckResult] = []
+        if ev.run_id != self._cfg.run_id:
+            checks.append(_ok("gate.run_id", False, "evidence belongs to another run"))
+        if (ev.src, ev.dst) == (State.GATE_REVIEW, State.ROUTE_PROMOTE):
+            fns: list[Check] | None = [chk_lineage_pinned, chk_stage_budget]
+            try:
+                checks.extend(promotion_checks(ctx))
+            except Exception as exc:  # fail-closed with diagnostics
+                checks.append(_ok("promotion.evaluation", False, f"{type(exc).__name__}: {exc}"))
+        else:
+            fns = _gate_checks(ev.src, ev.dst)
+        if fns is None:
+            checks.append(_ok("gate.known", False, f"no audit policy for {ev.src}->{ev.dst} (fail-closed)"))
+            fns = []
+        for fn in fns:
+            try:
+                checks.append(fn(ctx))
+            except Exception as exc:
+                checks.append(_ok(fn.__name__.removeprefix("chk_"), False, f"{type(exc).__name__}: {exc}"))
+        decision = (
+            Decision.PASS
+            if checks and all(ch.passed or ch.severity != Severity.CRITICAL for ch in checks)
+            else Decision.BLOCK
+        )
+        body = VerdictBody(
+            run_id=ev.run_id,
+            gate_from=ev.src,
+            gate_to=ev.dst,
+            attempt=ev.attempt,
+            decision=decision,
+            checks=tuple(checks),
+            subject_hashes=ev.subject_hashes(),
+            policy_hash=self.policy_hash,
+            auditor_version=AUDITOR_VERSION,
+        )
+        return SignedVerdict(
+            body=body, signature=self._key.sign(canonical_json(body).encode()), key_id=self._key.key_id
+        )
+
+
+def verify_verdict(verdict: SignedVerdict, key: VerifyingKey) -> None:
+    """Raise :class:`IntegrityError` unless ``verdict`` carries a valid auditor signature."""
+    key.verify(canonical_json(verdict.body).encode(), verdict.signature, verdict.key_id)
+    if verdict.body.decision not in (Decision.PASS, Decision.BLOCK):  # pragma: no cover
+        raise IntegrityError("malformed decision")
+
+
+def kinds_for_roles() -> dict[str, ArtifactKind]:
+    """Documentation helper: canonical role -> artifact kind map used by the pipeline."""
+    return {
+        "dataset:raw": ArtifactKind.DATASET_SPLIT,
+        "dataset:golden": ArtifactKind.DATASET_SPLIT,
+        "split:train": ArtifactKind.DATASET_SPLIT,
+        "split:val": ArtifactKind.DATASET_SPLIT,
+        "split:test": ArtifactKind.DATASET_SPLIT,
+        "split:shadow": ArtifactKind.DATASET_SPLIT,
+        "hygiene:report": ArtifactKind.HYGIENE_REPORT,
+        "variant:champion": ArtifactKind.PROMPT,
+        "variant:candidate": ArtifactKind.ADAPTER,
+        "eval:baseline": ArtifactKind.EVAL_REPORT,
+        "eval:candidate": ArtifactKind.EVAL_REPORT,
+        "shadow:report": ArtifactKind.SHADOW_REPORT,
+        "routing:policy": ArtifactKind.ROUTING_POLICY,
+        "monitor:report": ArtifactKind.MONITOR_REPORT,
+    }

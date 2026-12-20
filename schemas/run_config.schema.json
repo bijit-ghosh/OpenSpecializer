@@ -1,0 +1,892 @@
+{
+  "$defs": {
+    "APOConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "beam_width": {
+          "default": 4,
+          "maximum": 32,
+          "minimum": 1,
+          "title": "Beam Width",
+          "type": "integer"
+        },
+        "candidate_instructions": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Candidate Instructions",
+          "type": "array"
+        },
+        "max_exemplars": {
+          "default": 4,
+          "maximum": 32,
+          "minimum": 0,
+          "title": "Max Exemplars",
+          "type": "integer"
+        },
+        "rounds": {
+          "default": 3,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Rounds",
+          "type": "integer"
+        }
+      },
+      "title": "APOConfig",
+      "type": "object"
+    },
+    "AdaptConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "apo": {
+          "$ref": "#/$defs/APOConfig",
+          "default": {
+            "beam_width": 4,
+            "candidate_instructions": [],
+            "max_exemplars": 4,
+            "rounds": 3
+          }
+        },
+        "dpo": {
+          "$ref": "#/$defs/DPOConfig",
+          "default": {
+            "allowed_pair_sources": [
+              "human",
+              "verified_trajectory",
+              "synthetic_vetted"
+            ],
+            "backend": "reference",
+            "beta": 0.1,
+            "epochs": 5,
+            "label_smoothing": 0.0,
+            "learning_rate": 0.05,
+            "loss_type": "sigmoid",
+            "max_kl": 0.5,
+            "min_pair_margin": 0.0
+          }
+        },
+        "lora": {
+          "$ref": "#/$defs/LoRAConfig",
+          "default": {
+            "alpha": 32,
+            "backend": "reference",
+            "batch_size": 8,
+            "dropout": 0.05,
+            "epochs": 3,
+            "learning_rate": 0.0002,
+            "precision": "bf16",
+            "rank": 16,
+            "target_modules": [
+              "q_proj",
+              "v_proj"
+            ]
+          }
+        },
+        "methods": {
+          "default": [
+            "apo"
+          ],
+          "items": {
+            "enum": [
+              "apo",
+              "lora",
+              "dpo"
+            ],
+            "type": "string"
+          },
+          "title": "Methods",
+          "type": "array"
+        }
+      },
+      "title": "AdaptConfig",
+      "type": "object"
+    },
+    "BaseModelPin": {
+      "additionalProperties": false,
+      "description": "Strict base-model version pin. Adapters are only valid against this exact pin.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Immutable revision (commit SHA / tag).",
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "weights_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Weights Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "weights_sha256"
+      ],
+      "title": "BaseModelPin",
+      "type": "object"
+    },
+    "DPOConfig": {
+      "additionalProperties": false,
+      "description": "Mirrors ``trl.DPOConfig`` defaults (``beta=0.1``, sigmoid loss).",
+      "properties": {
+        "allowed_pair_sources": {
+          "default": [
+            "human",
+            "verified_trajectory",
+            "synthetic_vetted"
+          ],
+          "items": {
+            "enum": [
+              "human",
+              "verified_trajectory",
+              "synthetic_vetted"
+            ],
+            "type": "string"
+          },
+          "title": "Allowed Pair Sources",
+          "type": "array"
+        },
+        "backend": {
+          "default": "reference",
+          "enum": [
+            "reference",
+            "hf"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "beta": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 10,
+          "title": "Beta",
+          "type": "number"
+        },
+        "epochs": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "label_smoothing": {
+          "default": 0.0,
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Label Smoothing",
+          "type": "number"
+        },
+        "learning_rate": {
+          "default": 0.05,
+          "exclusiveMaximum": 10,
+          "exclusiveMinimum": 0,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "loss_type": {
+          "default": "sigmoid",
+          "enum": [
+            "sigmoid",
+            "ipo",
+            "hinge"
+          ],
+          "title": "Loss Type",
+          "type": "string"
+        },
+        "max_kl": {
+          "default": 0.5,
+          "description": "Hard KL ceiling vs. the reference policy.",
+          "exclusiveMinimum": 0,
+          "title": "Max Kl",
+          "type": "number"
+        },
+        "min_pair_margin": {
+          "default": 0.0,
+          "description": "Min preference score gap to keep a pair.",
+          "minimum": 0,
+          "title": "Min Pair Margin",
+          "type": "number"
+        }
+      },
+      "title": "DPOConfig",
+      "type": "object"
+    },
+    "DatasetSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "expected_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expected Sha256"
+        },
+        "format": {
+          "const": "jsonl",
+          "default": "jsonl",
+          "title": "Format",
+          "type": "string"
+        },
+        "golden_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fixed, held-out golden eval set used for contamination checks.",
+          "title": "Golden Path"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "required_fields": {
+          "default": [
+            "id",
+            "input",
+            "label"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Required Fields",
+          "type": "array"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "DatasetSpec",
+      "type": "object"
+    },
+    "GatePolicy": {
+      "additionalProperties": false,
+      "description": "Pre-registered promotion criteria. Hashed into the run id, so they cannot be moved later.",
+      "properties": {
+        "alpha": {
+          "default": 0.05,
+          "exclusiveMaximum": 0.5,
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "max_pii_leak_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Pii Leak Rate",
+          "type": "number"
+        },
+        "max_safety_regression": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Safety Regression",
+          "type": "number"
+        },
+        "max_shadow_error_rate_delta": {
+          "default": 0.01,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Shadow Error Rate Delta",
+          "type": "number"
+        },
+        "max_shadow_p95_latency_ratio": {
+          "default": 1.25,
+          "minimum": 1,
+          "title": "Max Shadow P95 Latency Ratio",
+          "type": "number"
+        },
+        "min_autorater_kappa": {
+          "default": 0.6,
+          "maximum": 1,
+          "minimum": -1,
+          "title": "Min Autorater Kappa",
+          "type": "number"
+        },
+        "min_effect_size": {
+          "default": 0.02,
+          "description": "Min absolute accuracy gain.",
+          "minimum": 0,
+          "title": "Min Effect Size",
+          "type": "number"
+        },
+        "min_grounding_rate": {
+          "default": 0.95,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min Grounding Rate",
+          "type": "number"
+        },
+        "min_test_examples": {
+          "default": 30,
+          "minimum": 1,
+          "title": "Min Test Examples",
+          "type": "integer"
+        },
+        "n_resamples": {
+          "default": 2000,
+          "maximum": 100000,
+          "minimum": 200,
+          "title": "N Resamples",
+          "type": "integer"
+        },
+        "require_autorater": {
+          "default": false,
+          "title": "Require Autorater",
+          "type": "boolean"
+        },
+        "slice_regression_budget": {
+          "default": 0.02,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Slice Regression Budget",
+          "type": "number"
+        },
+        "test": {
+          "default": "mcnemar",
+          "enum": [
+            "mcnemar",
+            "permutation",
+            "bootstrap"
+          ],
+          "title": "Test",
+          "type": "string"
+        }
+      },
+      "title": "GatePolicy",
+      "type": "object"
+    },
+    "HygieneConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "contamination_ngram": {
+          "default": 8,
+          "maximum": 32,
+          "minimum": 3,
+          "title": "Contamination Ngram",
+          "type": "integer"
+        },
+        "contamination_threshold": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Contamination Threshold",
+          "type": "number"
+        },
+        "max_toxicity": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Toxicity",
+          "type": "number"
+        },
+        "min_quality": {
+          "default": 0.3,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Min Quality",
+          "type": "number"
+        },
+        "minhash_permutations": {
+          "default": 64,
+          "maximum": 512,
+          "minimum": 16,
+          "title": "Minhash Permutations",
+          "type": "integer"
+        },
+        "near_dup_threshold": {
+          "default": 0.85,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "title": "Near Dup Threshold",
+          "type": "number"
+        },
+        "shingle_size": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 1,
+          "title": "Shingle Size",
+          "type": "integer"
+        },
+        "split_ratios": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "title": "Split Ratios",
+          "type": "object"
+        }
+      },
+      "title": "HygieneConfig",
+      "type": "object"
+    },
+    "LoRAConfig": {
+      "additionalProperties": false,
+      "description": "Mirrors ``peft.LoraConfig`` semantics with strict validation.",
+      "properties": {
+        "alpha": {
+          "default": 32,
+          "minimum": 1,
+          "title": "Alpha",
+          "type": "integer"
+        },
+        "backend": {
+          "default": "reference",
+          "enum": [
+            "reference",
+            "hf"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "batch_size": {
+          "default": 8,
+          "minimum": 1,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "dropout": {
+          "default": 0.05,
+          "exclusiveMaximum": 1,
+          "minimum": 0,
+          "title": "Dropout",
+          "type": "number"
+        },
+        "epochs": {
+          "default": 3,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Epochs",
+          "type": "integer"
+        },
+        "learning_rate": {
+          "default": 0.0002,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Learning Rate",
+          "type": "number"
+        },
+        "precision": {
+          "default": "bf16",
+          "enum": [
+            "fp32",
+            "bf16",
+            "fp16",
+            "int8",
+            "nf4"
+          ],
+          "title": "Precision",
+          "type": "string"
+        },
+        "rank": {
+          "default": 16,
+          "maximum": 512,
+          "minimum": 1,
+          "title": "Rank",
+          "type": "integer"
+        },
+        "target_modules": {
+          "default": [
+            "q_proj",
+            "v_proj"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Target Modules",
+          "type": "array"
+        }
+      },
+      "title": "LoRAConfig",
+      "type": "object"
+    },
+    "MonitorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "alpha": {
+          "default": 0.01,
+          "description": "Family-wise significance level for drift alarms.",
+          "exclusiveMaximum": 0.5,
+          "exclusiveMinimum": 0,
+          "title": "Alpha",
+          "type": "number"
+        },
+        "max_accuracy_drop": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Accuracy Drop",
+          "type": "number"
+        },
+        "max_oov_increase": {
+          "default": 0.15,
+          "description": "Max increase in per-request out-of-vocabulary rate.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Oov Increase",
+          "type": "number"
+        },
+        "max_psi": {
+          "default": 0.2,
+          "description": "Population stability index alarm.",
+          "exclusiveMinimum": 0,
+          "title": "Max Psi",
+          "type": "number"
+        }
+      },
+      "title": "MonitorConfig",
+      "type": "object"
+    },
+    "RoutingConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "canary_weight": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Canary Weight",
+          "type": "number"
+        },
+        "confidence_threshold": {
+          "default": 0.7,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence Threshold",
+          "type": "number"
+        }
+      },
+      "title": "RoutingConfig",
+      "type": "object"
+    },
+    "SLAEnvelope": {
+      "additionalProperties": false,
+      "properties": {
+        "max_cost_per_1k_requests_usd": {
+          "exclusiveMinimum": 0,
+          "title": "Max Cost Per 1K Requests Usd",
+          "type": "number"
+        },
+        "max_error_rate": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Error Rate",
+          "type": "number"
+        },
+        "p95_latency_ms": {
+          "exclusiveMinimum": 0,
+          "title": "P95 Latency Ms",
+          "type": "number"
+        }
+      },
+      "required": [
+        "p95_latency_ms",
+        "max_cost_per_1k_requests_usd",
+        "max_error_rate"
+      ],
+      "title": "SLAEnvelope",
+      "type": "object"
+    },
+    "StageBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_cost_usd": {
+          "minimum": 0,
+          "title": "Max Cost Usd",
+          "type": "number"
+        },
+        "max_retries": {
+          "default": 2,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Max Retries",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "minimum": 0,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "max_wall_seconds": {
+          "exclusiveMinimum": 0,
+          "title": "Max Wall Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "max_cost_usd",
+        "max_wall_seconds",
+        "max_tokens"
+      ],
+      "title": "StageBudget",
+      "type": "object"
+    },
+    "State": {
+      "enum": [
+        "INGEST",
+        "HYGIENE",
+        "BASELINE_EVAL",
+        "ADAPT_APO",
+        "ADAPT_LORA",
+        "ADAPT_DPO",
+        "SHADOW_EVAL",
+        "GATE_REVIEW",
+        "ROUTE_PROMOTE",
+        "MONITOR",
+        "COMPLETED",
+        "ROLLED_BACK",
+        "FAILED"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "TaskSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "input_field": {
+          "default": "input",
+          "title": "Input Field",
+          "type": "string"
+        },
+        "label_field": {
+          "default": "label",
+          "title": "Label Field",
+          "type": "string"
+        },
+        "labels": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "requires_grounding": {
+          "default": false,
+          "title": "Requires Grounding",
+          "type": "boolean"
+        },
+        "slice_field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "slice",
+          "title": "Slice Field"
+        },
+        "stratify_field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "label",
+          "title": "Stratify Field"
+        },
+        "type": {
+          "default": "classification",
+          "enum": [
+            "classification",
+            "generation"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "TaskSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Immutable run config. ``run_id`` is derived from its content hash.",
+  "properties": {
+    "adapt": {
+      "$ref": "#/$defs/AdaptConfig",
+      "default": {
+        "apo": {
+          "beam_width": 4,
+          "candidate_instructions": [],
+          "max_exemplars": 4,
+          "rounds": 3
+        },
+        "dpo": {
+          "allowed_pair_sources": [
+            "human",
+            "verified_trajectory",
+            "synthetic_vetted"
+          ],
+          "backend": "reference",
+          "beta": 0.1,
+          "epochs": 5,
+          "label_smoothing": 0.0,
+          "learning_rate": 0.05,
+          "loss_type": "sigmoid",
+          "max_kl": 0.5,
+          "min_pair_margin": 0.0
+        },
+        "lora": {
+          "alpha": 32,
+          "backend": "reference",
+          "batch_size": 8,
+          "dropout": 0.05,
+          "epochs": 3,
+          "learning_rate": 0.0002,
+          "precision": "bf16",
+          "rank": 16,
+          "target_modules": [
+            "q_proj",
+            "v_proj"
+          ]
+        },
+        "methods": [
+          "apo"
+        ]
+      }
+    },
+    "base_model": {
+      "$ref": "#/$defs/BaseModelPin"
+    },
+    "budgets": {
+      "additionalProperties": {
+        "$ref": "#/$defs/StageBudget"
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/State"
+      },
+      "title": "Budgets",
+      "type": "object"
+    },
+    "dataset": {
+      "$ref": "#/$defs/DatasetSpec"
+    },
+    "domain": {
+      "minLength": 1,
+      "title": "Domain",
+      "type": "string"
+    },
+    "gates": {
+      "$ref": "#/$defs/GatePolicy",
+      "default": {
+        "alpha": 0.05,
+        "max_pii_leak_rate": 0.0,
+        "max_safety_regression": 0.0,
+        "max_shadow_error_rate_delta": 0.01,
+        "max_shadow_p95_latency_ratio": 1.25,
+        "min_autorater_kappa": 0.6,
+        "min_effect_size": 0.02,
+        "min_grounding_rate": 0.95,
+        "min_test_examples": 30,
+        "n_resamples": 2000,
+        "require_autorater": false,
+        "slice_regression_budget": 0.02,
+        "test": "mcnemar"
+      }
+    },
+    "hygiene": {
+      "$ref": "#/$defs/HygieneConfig",
+      "default": {
+        "contamination_ngram": 8,
+        "contamination_threshold": 0.5,
+        "max_toxicity": 0.0,
+        "min_quality": 0.3,
+        "minhash_permutations": 64,
+        "near_dup_threshold": 0.85,
+        "shingle_size": 3,
+        "split_ratios": {
+          "shadow": 0.1,
+          "test": 0.15,
+          "train": 0.6,
+          "val": 0.15
+        }
+      }
+    },
+    "monitor": {
+      "$ref": "#/$defs/MonitorConfig",
+      "default": {
+        "alpha": 0.01,
+        "max_accuracy_drop": 0.05,
+        "max_oov_increase": 0.15,
+        "max_psi": 0.2
+      }
+    },
+    "name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.\\-]+$",
+      "title": "Name",
+      "type": "string"
+    },
+    "routing": {
+      "$ref": "#/$defs/RoutingConfig",
+      "default": {
+        "canary_weight": 0.05,
+        "confidence_threshold": 0.7
+      }
+    },
+    "schema_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seed": {
+      "exclusiveMaximum": 9223372036854775808,
+      "minimum": 0,
+      "title": "Seed",
+      "type": "integer"
+    },
+    "sla": {
+      "$ref": "#/$defs/SLAEnvelope"
+    },
+    "task": {
+      "$ref": "#/$defs/TaskSpec"
+    },
+    "tenant": {
+      "minLength": 1,
+      "title": "Tenant",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "tenant",
+    "domain",
+    "seed",
+    "base_model",
+    "dataset",
+    "task",
+    "sla",
+    "budgets"
+  ],
+  "title": "RunConfig",
+  "type": "object"
+}

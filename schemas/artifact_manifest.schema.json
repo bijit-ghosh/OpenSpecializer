@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "ArtifactKind": {
+      "enum": [
+        "dataset_split",
+        "hygiene_report",
+        "prompt",
+        "adapter",
+        "checkpoint",
+        "routing_policy",
+        "eval_report",
+        "shadow_report",
+        "monitor_report"
+      ],
+      "title": "ArtifactKind",
+      "type": "string"
+    },
+    "BaseModelPin": {
+      "additionalProperties": false,
+      "description": "Strict base-model version pin. Adapters are only valid against this exact pin.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Immutable revision (commit SHA / tag).",
+          "minLength": 1,
+          "title": "Revision",
+          "type": "string"
+        },
+        "weights_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Weights Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "revision",
+        "weights_sha256"
+      ],
+      "title": "BaseModelPin",
+      "type": "object"
+    },
+    "State": {
+      "enum": [
+        "INGEST",
+        "HYGIENE",
+        "BASELINE_EVAL",
+        "ADAPT_APO",
+        "ADAPT_LORA",
+        "ADAPT_DPO",
+        "SHADOW_EVAL",
+        "GATE_REVIEW",
+        "ROUTE_PROMOTE",
+        "MONITOR",
+        "COMPLETED",
+        "ROLLED_BACK",
+        "FAILED"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Lineage-bearing manifest. ``artifact_id`` is the hash of everything else.",
+  "properties": {
+    "base_model": {
+      "$ref": "#/$defs/BaseModelPin"
+    },
+    "config_hash": {
+      "title": "Config Hash",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ArtifactKind"
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "parents": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Parents",
+      "type": "array"
+    },
+    "payload_sha256": {
+      "title": "Payload Sha256",
+      "type": "string"
+    },
+    "produced_in": {
+      "$ref": "#/$defs/State"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "name",
+    "payload_sha256",
+    "run_id",
+    "config_hash",
+    "base_model",
+    "produced_in"
+  ],
+  "title": "ArtifactManifest",
+  "type": "object"
+}

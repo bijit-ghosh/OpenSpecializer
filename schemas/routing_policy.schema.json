@@ -1,0 +1,127 @@
+{
+  "$defs": {
+    "RouteTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "cost_per_1k_usd": {
+          "minimum": 0,
+          "title": "Cost Per 1K Usd",
+          "type": "number"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "order": {
+          "description": "Escalation order: lower is cheaper/smaller.",
+          "minimum": 0,
+          "title": "Order",
+          "type": "integer"
+        },
+        "p95_latency_ms": {
+          "exclusiveMinimum": 0,
+          "title": "P95 Latency Ms",
+          "type": "number"
+        },
+        "task_classes": {
+          "default": [
+            "*"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Task Classes",
+          "type": "array"
+        },
+        "variant_id": {
+          "title": "Variant Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "variant_id",
+        "p95_latency_ms",
+        "cost_per_1k_usd",
+        "order"
+      ],
+      "title": "RouteTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "canary_weight": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Canary Weight",
+      "type": "number"
+    },
+    "candidate": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Candidate"
+    },
+    "champion": {
+      "title": "Champion",
+      "type": "string"
+    },
+    "confidence_threshold": {
+      "default": 0.0,
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence Threshold",
+      "type": "number"
+    },
+    "fallbacks": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Fallbacks",
+      "type": "object"
+    },
+    "kill_switch": {
+      "default": false,
+      "title": "Kill Switch",
+      "type": "boolean"
+    },
+    "sla_cost_per_1k_usd": {
+      "exclusiveMinimum": 0,
+      "title": "Sla Cost Per 1K Usd",
+      "type": "number"
+    },
+    "sla_p95_latency_ms": {
+      "exclusiveMinimum": 0,
+      "title": "Sla P95 Latency Ms",
+      "type": "number"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/RouteTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "champion",
+    "sla_p95_latency_ms",
+    "sla_cost_per_1k_usd",
+    "targets"
+  ],
+  "title": "RoutingPolicy",
+  "type": "object"
+}

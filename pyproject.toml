@@ -1,0 +1,96 @@
+[build-system]
+requires = ["setuptools >= 68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openspecializer"
+version = "0.1.0"
+description = "Deterministic, governed multi-agent adaptation engine that specializes foundation models (APO, LoRA, DPO, adaptive routing) behind fail-closed audit gates."
+readme = { file = "README.md", content-type = "text/markdown" }
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+keywords = ["llm", "fine-tuning", "lora", "dpo", "prompt-optimization", "mlops", "evaluation", "governance"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2.6",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "cryptography>=42",
+]
+
+[project.optional-dependencies]
+otel = ["opentelemetry-api>=1.25", "opentelemetry-sdk>=1.25"]
+train = ["torch>=2.4", "transformers>=4.45", "peft>=0.13", "trl>=0.12", "datasets>=3.0"]
+dev = ["pytest>=8", "pytest-cov>=5", "hypothesis>=6", "ruff>=0.6", "mypy>=1.10", "bandit>=1.7", "types-PyYAML"]
+
+[project.scripts]
+openspecializer = "openspecializer.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/bijit-ghosh/OpenSpecializer"
+
+[tool.setuptools.packages.find]
+include = ["openspecializer*"]
+
+[tool.setuptools.package-data]
+openspecializer = ["py.typed"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 110
+src = ["openspecializer", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "C4", "SIM", "RUF", "S", "T20"]
+ignore = ["E501", "RUF001", "RUF002", "RUF003", "C408"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**.py" = ["S101", "S105", "S106", "S311"]
+"scripts/**.py" = ["T201"]
+"examples/**.py" = ["T201"]
+"openspecializer/cli.py" = ["T201"]
+"__init__.py" = ["F401"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["openspecializer"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*", "peft.*", "trl.*", "datasets.*", "opentelemetry.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+    "integration: requires optional heavy dependencies (torch/peft/trl)",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["openspecializer"]
+omit = ["openspecializer/adapt/hf_backend.py"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError", "\\.\\.\\."]
+
+[tool.bandit]
+exclude_dirs = ["tests"]

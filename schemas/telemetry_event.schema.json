@@ -1,0 +1,128 @@
+{
+  "$defs": {
+    "EventKind": {
+      "enum": [
+        "transition",
+        "verdict",
+        "stage_metrics",
+        "eval",
+        "drift",
+        "routing",
+        "resource",
+        "error"
+      ],
+      "title": "EventKind",
+      "type": "string"
+    },
+    "State": {
+      "enum": [
+        "INGEST",
+        "HYGIENE",
+        "BASELINE_EVAL",
+        "ADAPT_APO",
+        "ADAPT_LORA",
+        "ADAPT_DPO",
+        "SHADOW_EVAL",
+        "GATE_REVIEW",
+        "ROUTE_PROMOTE",
+        "MONITOR",
+        "COMPLETED",
+        "ROLLED_BACK",
+        "FAILED"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "OpenTelemetry-compatible structured event (maps onto a span event / log record).",
+  "properties": {
+    "artifact_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Artifact Version"
+    },
+    "attributes": {
+      "additionalProperties": true,
+      "title": "Attributes",
+      "type": "object"
+    },
+    "domain": {
+      "title": "Domain",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/EventKind"
+    },
+    "metrics": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Metrics",
+      "type": "object"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "span_id": {
+      "pattern": "^[0-9a-f]{16}$",
+      "title": "Span Id",
+      "type": "string"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/State"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "tenant": {
+      "title": "Tenant",
+      "type": "string"
+    },
+    "time_unix_nano": {
+      "minimum": 0,
+      "title": "Time Unix Nano",
+      "type": "integer"
+    },
+    "trace_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Trace Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "name",
+    "run_id",
+    "tenant",
+    "domain",
+    "trace_id",
+    "span_id",
+    "seq",
+    "time_unix_nano"
+  ],
+  "title": "TelemetryEvent",
+  "type": "object"
+}

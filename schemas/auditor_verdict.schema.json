@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "CheckResult": {
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "default": "",
+          "title": "Message",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "observed": {
+          "additionalProperties": true,
+          "title": "Observed",
+          "type": "object"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "default": "critical"
+        },
+        "threshold": {
+          "additionalProperties": true,
+          "title": "Threshold",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "title": "CheckResult",
+      "type": "object"
+    },
+    "Decision": {
+      "enum": [
+        "PASS",
+        "BLOCK"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "Severity": {
+      "enum": [
+        "info",
+        "warning",
+        "critical"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "State": {
+      "enum": [
+        "INGEST",
+        "HYGIENE",
+        "BASELINE_EVAL",
+        "ADAPT_APO",
+        "ADAPT_LORA",
+        "ADAPT_DPO",
+        "SHADOW_EVAL",
+        "GATE_REVIEW",
+        "ROUTE_PROMOTE",
+        "MONITOR",
+        "COMPLETED",
+        "ROLLED_BACK",
+        "FAILED"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "VerdictBody": {
+      "additionalProperties": false,
+      "properties": {
+        "attempt": {
+          "minimum": 0,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "auditor_version": {
+          "title": "Auditor Version",
+          "type": "string"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/CheckResult"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "decision": {
+          "$ref": "#/$defs/Decision"
+        },
+        "gate_from": {
+          "$ref": "#/$defs/State"
+        },
+        "gate_to": {
+          "$ref": "#/$defs/State"
+        },
+        "policy_hash": {
+          "title": "Policy Hash",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject_hashes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Subject Hashes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "run_id",
+        "gate_from",
+        "gate_to",
+        "attempt",
+        "decision",
+        "checks",
+        "subject_hashes",
+        "policy_hash",
+        "auditor_version"
+      ],
+      "title": "VerdictBody",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "$ref": "#/$defs/VerdictBody"
+    },
+    "key_id": {
+      "description": "sha256 fingerprint of the auditor public key.",
+      "title": "Key Id",
+      "type": "string"
+    },
+    "signature": {
+      "description": "Ed25519 signature (hex) over canonical JSON of body.",
+      "title": "Signature",
+      "type": "string"
+    }
+  },
+  "required": [
+    "body",
+    "signature",
+    "key_id"
+  ],
+  "title": "SignedVerdict",
+  "type": "object"
+}

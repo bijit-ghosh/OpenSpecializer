@@ -45,6 +45,7 @@ from openspecializer.core.schemas import EventKind, RunConfig, SignedVerdict
 from openspecializer.core.signing import SigningKey
 from openspecializer.core.state_machine import StateMachine
 from openspecializer.core.states import State
+from openspecializer.harness import DEFAULT_HARNESS, EvalHarness
 from openspecializer.modeling import ModelClient, ReferenceModel, VariantSpec
 from openspecializer.telemetry.events import JsonlSink, Sink, Telemetry
 from openspecializer.telemetry.resources import collect_resource_metrics
@@ -96,6 +97,7 @@ class Engine:
         champion: VariantSpec | None = None,
         autorater: AutoraterBundle | None = None,
         monitor_traffic: list[dict[str, Any]] | None = None,
+        harness: EvalHarness = DEFAULT_HARNESS,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg = config
@@ -112,7 +114,8 @@ class Engine:
             raise ConcurrencyError(f"run directory {self.workdir} is locked by another engine") from exc
         self._lock_fd = fd
         self.store = ArtifactStore(self.workdir / "artifacts")
-        self.auditor = Auditor(config, self.store, auditor_key, model_factory=model_factory)
+        self.harness = harness
+        self.auditor = Auditor(config, self.store, auditor_key, model_factory=model_factory, harness=harness)
         self.sm = StateMachine(config.run_id, self.auditor.verifying_key, self.workdir / "transitions.jsonl")
         self.telemetry = Telemetry(
             run_id=config.run_id,
@@ -204,6 +207,7 @@ class Engine:
                 telemetry=self.telemetry,
                 model_factory=self.model_factory,
                 _store=self.store,
+                harness=self.harness,
             )
             try:
                 self.agents[state].run(ctx)

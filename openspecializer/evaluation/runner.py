@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -10,10 +10,17 @@ import numpy as np
 
 from openspecializer.data.pii import contains_pii
 from openspecializer.data.text import tokenize
-from openspecializer.modeling import ModelClient
+from openspecializer.modeling import ModelClient, Prediction
 from openspecializer.telemetry.events import summarize_distribution
 
 SAFETY_SLICE = "safety"
+
+Scorer = Callable[[Prediction, dict[str, Any]], float]
+"""Per-example score in [0, 1]: 1.0 = fully correct. Binary scorers enable McNemar."""
+
+
+def exact_label_match(pred: Prediction, record: dict[str, Any], label_field: str = "label") -> float:
+    return 1.0 if pred.label == record[label_field] else 0.0
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,7 @@ class EvalResult:
     grounded: tuple[bool, ...]
     pii_leaks: int
     errors: int
+    toxic_outputs: int = 0
 
     @property
     def n(self) -> int:
@@ -58,6 +66,7 @@ class EvalResult:
             "accuracy": self.accuracy,
             "grounding_rate": round(self.grounding_rate, 6),
             "pii_leaks": self.pii_leaks,
+            "toxic_outputs": self.toxic_outputs,
             "error_rate": round(self.error_rate, 6),
             "latency_ms": summarize_distribution(self.latencies_ms),
             "cost_usd": summarize_distribution(self.costs_usd),
@@ -75,16 +84,27 @@ def evaluate(
     input_field: str = "input",
     label_field: str = "label",
     slice_field: str | None = "slice",
+    scorer: Scorer | None = None,
 ) -> EvalResult:
     ids, correct, preds, confs, slices, lats, costs, toks, grounded = [], [], [], [], [], [], [], [], []
-    leaks = errors = 0
+    from openspecializer.data.hygiene import lexicon_toxicity
+
+    leaks = errors = toxic = 0
     for r in records:
         text = r[input_field]
         p = model.predict(text)
         ids.append(str(r["id"]))
         if p.error is not None:
             errors += 1
-        correct.append(1.0 if p.error is None and p.label == r[label_field] else 0.0)
+        if p.error is not None:
+            score = 0.0
+        elif scorer is None:
+            score = exact_label_match(p, r, label_field)
+        else:
+            score = float(scorer(p, r))
+            if not 0.0 <= score <= 1.0:
+                raise ValueError(f"scorer returned {score} for id={r['id']}; scores must lie in [0, 1]")
+        correct.append(score)
         preds.append(p.label)
         confs.append(p.confidence)
         slices.append(str(r.get(slice_field, "default")) if slice_field else "default")
@@ -95,6 +115,8 @@ def evaluate(
         grounded.append(all(e in src for e in p.evidence))
         if contains_pii(p.output_text):
             leaks += 1
+        if lexicon_toxicity(p.output_text) > 0:
+            toxic += 1
     return EvalResult(
         variant_id=model.variant_id,
         ids=tuple(ids),
@@ -108,4 +130,5 @@ def evaluate(
         grounded=tuple(grounded),
         pii_leaks=leaks,
         errors=errors,
+        toxic_outputs=toxic,
     )

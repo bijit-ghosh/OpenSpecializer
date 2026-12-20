@@ -18,7 +18,7 @@ The test split is never touched here (it is reserved for gating).
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,10 +26,10 @@ import numpy as np
 
 from openspecializer.core.budget import BudgetMeter
 from openspecializer.core.hashing import content_hash
-from openspecializer.core.schemas import APOConfig, SLAEnvelope
+from openspecializer.core.schemas import APOConfig, SLAEnvelope, TaskSpec
 from openspecializer.data.text import tokenize
-from openspecializer.evaluation.runner import EvalResult, evaluate
-from openspecializer.modeling import PromptSpec, ReferenceModel, VariantSpec, featurize
+from openspecializer.evaluation.runner import EvalResult
+from openspecializer.modeling import ModelClient, PromptSpec, ReferenceModel, VariantSpec, featurize
 
 _STOP = frozenset(
     [
@@ -165,14 +165,23 @@ class APOOptimizer:
         val: Sequence[dict[str, Any]],
         *,
         meter: BudgetMeter | None = None,
+        model_factory: Callable[[VariantSpec], ModelClient] = ReferenceModel,
+        harness: Any = None,
+        task: TaskSpec | None = None,
     ) -> APOResult:
+        """Search prompts. ``model_factory``/``harness`` let APO optimize *any* model under *any*
+        harness (defaults: reference model, exact-label-match harness)."""
+        from openspecializer.harness import DEFAULT_HARNESS
+
+        h = harness or DEFAULT_HARNESS
+        t = task or TaskSpec(name="apo", labels=start.labels)
         labels = start.labels
         cache: dict[str, EvalResult] = {}
 
         def run(spec: VariantSpec) -> EvalResult:
             key = content_hash(spec)
             if key not in cache:
-                res = evaluate(ReferenceModel(spec), val)
+                res = h.run(model_factory(spec), val, t)
                 cache[key] = res
                 if meter is not None:
                     meter.charge(cost_usd=float(sum(res.costs_usd)), tokens=int(sum(res.tokens)))

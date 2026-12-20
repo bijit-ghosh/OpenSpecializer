@@ -160,6 +160,14 @@ class GatePolicy(Frozen):
     max_shadow_error_rate_delta: float = Field(default=0.01, ge=0, le=1)
     max_shadow_p95_latency_ratio: float = Field(default=1.25, ge=1)
     min_test_examples: int = Field(default=30, ge=1)
+    max_output_toxicity_rate: float = Field(default=0.0, ge=0, le=1)
+    report_tolerance: float = Field(
+        default=0.0,
+        ge=0,
+        le=0.1,
+        description="Allowed |reported - recomputed| metric gap. Keep 0 for deterministic models; "
+        "set explicitly (e.g. 0.01) for remote models without deterministic decoding.",
+    )
     require_autorater: bool = False
 
 

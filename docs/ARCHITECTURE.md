@@ -105,7 +105,7 @@ train split** and **does not descend from the test or shadow split**.
 | `variant:champion`, `eval:baseline`, `routing:champion_policy` | prompt, eval_report, routing_policy | BASELINE_EVAL |
 | `variant:candidate` | prompt (APO) / adapter (LoRA) / checkpoint (DPO) | ADAPT_* |
 | `shadow:report` | shadow_report | SHADOW_EVAL |
-| `eval:candidate`, `autorater:calibration` | eval_report | GATE_REVIEW |
+| `eval:candidate`, `interpret:report`, `autorater:calibration` | eval_report | GATE_REVIEW |
 | `routing:policy` | routing_policy | ROUTE_PROMOTE |
 | `monitor:report` | monitor_report | MONITOR |
 

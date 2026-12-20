@@ -24,7 +24,7 @@ from openspecializer.core.states import State
 from openspecializer.data.hygiene import HygienePipeline, load_jsonl
 from openspecializer.data.text import tokenize
 from openspecializer.evaluation.autorater import AnchorItem, PreferFn, ScoreFn, calibrate
-from openspecializer.evaluation.runner import EvalResult, evaluate
+from openspecializer.evaluation.runner import EvalResult
 from openspecializer.evaluation.shadow import run_shadow
 from openspecializer.evaluation.stats import (
     drop_z_test,
@@ -32,7 +32,9 @@ from openspecializer.evaluation.stats import (
     population_stability_index,
     psi_p_value,
 )
-from openspecializer.modeling import ModelClient, PromptSpec, VariantSpec
+from openspecializer.harness import DEFAULT_HARNESS, EvalHarness, harness_identity
+from openspecializer.interpretability import explain_promotion
+from openspecializer.modeling import ModelClient, PromptSpec, ReferenceModel, VariantSpec
 from openspecializer.routing.router import Router, RouteTarget, RoutingPolicy
 from openspecializer.telemetry.events import Telemetry
 
@@ -46,6 +48,7 @@ class StageContext:
     telemetry: Telemetry
     model_factory: Callable[[VariantSpec], ModelClient]
     _store: ArtifactStore
+    harness: EvalHarness = DEFAULT_HARNESS
     produced: dict[str, str] = field(default_factory=dict)
 
     def load(self, role: str) -> Any:
@@ -92,9 +95,13 @@ class Agent(Protocol):
     def run(self, ctx: StageContext) -> None: ...
 
 
-def _eval_payload(res: EvalResult, variant_hash: str, split_hash: str) -> dict[str, Any]:
+def _eval_payload(
+    res: EvalResult, variant_hash: str, split_hash: str, harness: EvalHarness
+) -> dict[str, Any]:
     return {
         **res.summary(),
+        "harness": harness_identity(harness),
+        "predictions": list(res.predictions),
         "variant_hash": variant_hash,
         "split_hash": split_hash,
         "ids": list(res.ids),
@@ -162,12 +169,12 @@ class BaselineAgent:
             raise IntegrityError("champion variant is pinned to a different base model")
         vid = ctx.put("variant:champion", ArtifactKind.PROMPT, champ.model_dump(mode="json"))
         test = ctx.load("split:test")
-        res = evaluate(ctx.model_factory(champ), test, slice_field=cfg.task.slice_field)
+        res = ctx.harness.run(ctx.model_factory(champ), test, cfg.task)
         ctx.meter.charge(cost_usd=float(sum(res.costs_usd)), tokens=int(sum(res.tokens)))
         ctx.put(
             "eval:baseline",
             ArtifactKind.EVAL_REPORT,
-            _eval_payload(res, vid, ctx.aid("split:test")),
+            _eval_payload(res, vid, ctx.aid("split:test"), ctx.harness),
             parents=(vid, ctx.aid("split:test")),
         )
         policy = _champion_only_policy(cfg, champ, res)
@@ -222,7 +229,15 @@ class APOAgent(_AdaptBase):
         cfg = ctx.config
         prev_id, prev = self._prev(ctx)
         opt = APOOptimizer(cfg.adapt.apo, cfg.sla)
-        res = opt.optimize(prev, ctx.load("split:train"), ctx.load("split:val"), meter=ctx.meter)
+        res = opt.optimize(
+            prev,
+            ctx.load("split:train"),
+            ctx.load("split:val"),
+            meter=ctx.meter,
+            model_factory=ctx.model_factory,
+            harness=ctx.harness,
+            task=cfg.task,
+        )
         vid = ctx.put(
             "variant:candidate",
             ArtifactKind.PROMPT,
@@ -334,13 +349,41 @@ class GateReviewAgent:
         cfg = ctx.config
         test = ctx.load("split:test")
         cand = ctx.variant("variant:candidate")
-        res = evaluate(ctx.model_factory(cand), test, slice_field=cfg.task.slice_field)
+        cand_client = ctx.model_factory(cand)
+        res = ctx.harness.run(cand_client, test, cfg.task)
         ctx.meter.charge(cost_usd=float(sum(res.costs_usd)), tokens=int(sum(res.tokens)))
-        ctx.put(
+        cand_payload = _eval_payload(res, ctx.aid("variant:candidate"), ctx.aid("split:test"), ctx.harness)
+        eval_id = ctx.put(
             "eval:candidate",
             ArtifactKind.EVAL_REPORT,
-            _eval_payload(res, ctx.aid("variant:candidate"), ctx.aid("split:test")),
+            cand_payload,
             parents=(ctx.aid("variant:candidate"), ctx.aid("split:test")),
+        )
+        # Interpretability: a verified explanation of what changed ships with every promotion.
+        fld = cfg.task.input_field
+        vocabulary = sorted(
+            {t for r in ctx.load("split:train") for t in tokenize(r[fld]) if t.isalpha() and len(t) > 2}
+        )
+        report = explain_promotion(
+            champion=ctx.variant("variant:champion"),
+            candidate=cand,
+            champion_eval=ctx.load("eval:baseline"),
+            candidate_eval=cand_payload,
+            gold=[str(r[cfg.task.label_field]) for r in test],
+            slices=list(res.slices),
+            vocabulary=vocabulary,
+            white_box=isinstance(cand_client, ReferenceModel),
+        )
+        ctx.put(
+            "interpret:report",
+            ArtifactKind.EVAL_REPORT,
+            report,
+            parents=(
+                ctx.aid("eval:baseline"),
+                eval_id,
+                ctx.aid("variant:champion"),
+                ctx.aid("variant:candidate"),
+            ),
         )
         if self.autorater is not None:
             a = self.autorater

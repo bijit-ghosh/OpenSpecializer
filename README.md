@@ -26,6 +26,24 @@ INGEST → HYGIENE → BASELINE_EVAL → ADAPT_APO → ADAPT_LORA → ADAPT_DPO 
    ╰──────────── every forward arrow requires an Ed25519-signed Auditor PASS; any BLOCK → ROLLED_BACK (last known good) ───────────╯
 ```
 
+## Core principles
+
+Every principle below is enforced in code and checked by a named Auditor gate or test. None of it is a
+marketing-only claim.
+
+| | Principle | What it means in practice | Enforced by |
+|---|---|---|---|
+| 🛡️ | **Safe by default** | Fail-closed gates, a zero-regression budget on the safety slice, PII scrubbed at ingest and re-checked on outputs, toxic outputs blocked, only provenance-vetted preference data, a KL ceiling on DPO, and shadow → canary → kill switch → rollback | `promotion.safety_regression`, `safety.output_toxicity`, `promotion.pii_output_leakage`, `hygiene.no_pii`; see [docs/SAFETY.md](docs/SAFETY.md) |
+| 🔍 | **Interpretable by construction** | Every promotion ships an explanation: every fixed and broken example id, per-slice flips, a confusion-matrix delta, an exact prompt/adapter diff, and per-label token attributions for white-box models. Black-box models are labeled as such, never given an invented explanation | `interpretability.report_verified` (the Auditor recomputes the flips) |
+| 🔌 | **Any model** | Anything that implements `predict()`: OpenAI-compatible endpoints (vLLM, TGI, Ollama, LiteLLM, hosted APIs), any Python callable or SDK, or HF models via PEFT/TRL. Adapters are never silently dropped on a remote model | `openspecializer/clients.py`, `ModelClient` protocol |
+| 🧪 | **Any harness** | Bring your own eval harness or metric (rubric, LLM judge, exact match, unit tests, lm-eval tasks) and keep the paired significance, slice gates and signed verdicts. The harness identity is pinned, so metrics can't be swapped silently | `EvalHarness` protocol, `promotion.harness_pinned` |
+| 📐 | **Statistically honest** | Paired tests on a fixed split, pre-registered α and effect size hashed into the run id, Bonferroni-controlled drift alarms, and independent recomputation by the Auditor | `promotion.significance`, `promotion.report_matches_recomputation` |
+| 🔁 | **Reproducible** | Content-addressed artifacts, derived seeds, and a hash-chained log; `replay` reproduces the log head bit-for-bit | `openspecializer replay`, readiness gate |
+| 🧾 | **Auditable and tamper-evident** | Ed25519-signed verdicts, rollbacks that cite the blocking verdict, offline `verify` | `guard()`, `openspecializer verify` |
+| 🔐 | **Least privilege and private** | A read-only Auditor, agents that can only write their own stage's artifacts, credentials read from env and never stored, https-only remote endpoints, and a non-root container | `ReadOnlyStore`, `StageContext.put`, `clients.py` |
+| 💸 | **Cost- and SLA-aware** | Explicit budgets per stage, SLA-constrained prompt search, and the cheapest tier that meets the SLA | `budget.stage_within_envelope`, `promotion.sla_cost` |
+| 🧩 | **Open and extensible** | Typed protocols for models, harnesses, sinks and backends; JSON Schemas for every contract; Apache-2.0 | [`schemas/`](schemas/) |
+
 ## Why
 
 Most fine-tuning stacks optimize a loss and leave governance to humans and spreadsheets. In production the hard
@@ -78,6 +96,8 @@ The bundled demo specializes a support-ticket triage model on CPU in a few secon
 - [Architecture](docs/ARCHITECTURE.md): components, trust boundaries, data and control flow
 - [Design decisions](docs/DESIGN.md): rationale, trade-offs, threat model and references
 - [Operations runbook](docs/OPERATIONS.md): keys, rollback, kill switch, readiness and release
+- [Safety](docs/SAFETY.md): every safety control, where it runs and what it blocks
+- [Integrations: any model, any harness](docs/INTEGRATIONS.md): plug in endpoints, SDKs, metrics and harnesses
 - [Production-readiness evaluation log](docs/READINESS.md): what the review found, how it was fixed, measured results
 - [JSON Schemas](schemas/): every public contract (config, manifest, transition, verdict, telemetry, routing policy)
 
@@ -95,6 +115,9 @@ openspecializer/
   adapt/         APO, LoRA, DPO (+ HF/PEFT/TRL backend adapter)
   evaluation/    paired significance tests, shadow eval, autorater calibration, eval runner
   routing/       adaptive router (canary, escalation, fallbacks, kill switch)
+  clients.py     any model: OpenAI-compatible endpoints, Python callables
+  harness.py     any harness: pluggable, pinned evaluation harnesses and scorers
+  interpretability.py  verified promotion explanations (flips, confusion delta, diffs, attributions)
   telemetry/     event stream, JSONL + OpenTelemetry sinks, resource probes
   agents.py      least-privilege stage agents
   engine.py      orchestrator (retries, gates, rollback, checkpoint/resume)

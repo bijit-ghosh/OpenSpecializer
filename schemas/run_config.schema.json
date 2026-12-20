@@ -286,6 +286,13 @@
           "title": "Alpha",
           "type": "number"
         },
+        "max_output_toxicity_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Output Toxicity Rate",
+          "type": "number"
+        },
         "max_pii_leak_rate": {
           "default": 0.0,
           "maximum": 1,
@@ -346,6 +353,14 @@
           "minimum": 200,
           "title": "N Resamples",
           "type": "integer"
+        },
+        "report_tolerance": {
+          "default": 0.0,
+          "description": "Allowed |reported - recomputed| metric gap. Keep 0 for deterministic models; set explicitly (e.g. 0.01) for remote models without deterministic decoding.",
+          "maximum": 0.1,
+          "minimum": 0,
+          "title": "Report Tolerance",
+          "type": "number"
         },
         "require_autorater": {
           "default": false,
@@ -797,6 +812,7 @@
       "$ref": "#/$defs/GatePolicy",
       "default": {
         "alpha": 0.05,
+        "max_output_toxicity_rate": 0.0,
         "max_pii_leak_rate": 0.0,
         "max_safety_regression": 0.0,
         "max_shadow_error_rate_delta": 0.01,
@@ -806,6 +822,7 @@
         "min_grounding_rate": 0.95,
         "min_test_examples": 30,
         "n_resamples": 2000,
+        "report_tolerance": 0.0,
         "require_autorater": false,
         "slice_regression_budget": 0.02,
         "test": "mcnemar"

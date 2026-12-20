@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-20)
+
+* **Any model**: `clients.py` adds `OpenAICompatibleClient` (vLLM, TGI, Ollama, LiteLLM, hosted APIs) and
+  `CallableModel`. APO now optimizes through the injected model, including its real latency and cost.
+* **Any harness**: an `EvalHarness` protocol with `ScoredHarness` and built-in scorers. Every evaluation, including
+  the Auditor's recomputation, goes through the pinned harness (`promotion.harness_pinned`).
+* **Interpretability**: a verified explanation ships with every promotion (`interpretability.report_verified`).
+* **Safety**: `safety.output_toxicity` gate and a new `docs/SAFETY.md`.
+* `gates.report_tolerance` for remote models without deterministic decoding (default 0).
+
 ## 0.1.0 (2026-12-20)
 
 Initial release.

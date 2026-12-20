@@ -30,6 +30,8 @@ REQUIRED_FILES = [
     "docs/OPERATIONS.md",
     "docs/HOW_IT_WORKS.md",
     "docs/READINESS.md",
+    "docs/SAFETY.md",
+    "docs/INTEGRATIONS.md",
     "configs/support_triage.yaml",
     ".github/workflows/ci.yml",
     "Dockerfile",

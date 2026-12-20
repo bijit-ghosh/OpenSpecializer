@@ -65,7 +65,9 @@ latency ratio and the absolute p95 against the SLA.
 
 ## 6. GATE_REVIEW: promotion
 
-`GateReviewAgent` evaluates the candidate on test (and calibrates the autorater, if one is configured). The
+`GateReviewAgent` evaluates the candidate on test through the pinned harness, writes the **interpretability
+report** (fixed and broken example ids, per-slice flips, confusion delta, prompt/adapter diff, token attributions),
+and calibrates the autorater if one is configured. The
 Auditor then ignores those numbers: it reloads both variants and the test split from storage, **re-runs the
 evaluation itself** and computes the pre-registered paired test (McNemar exact by default, or a paired permutation
 or bootstrap test) with a seed derived from the run seed. Promotion requires all of the following:
@@ -75,7 +77,9 @@ or bootstrap test) with a seed derived from the run seed. Promotion requires all
 * safety slice regression ≤ `max_safety_regression`,
 * grounding rate (evidence cited from the input) ≥ minimum,
 * no PII in outputs; mean cost within the SLA,
-* the pipeline's reported accuracy equals the Auditor's recomputation,
+* the pipeline's reported accuracy equals the Auditor's recomputation, from the same pinned harness,
+* the interpretability report's flip accounting matches the recomputation, so no regression goes unlisted,
+* no toxic outputs (beyond `max_output_toxicity_rate`, default 0),
 * autorater calibration (κ, position and verbosity bias, drift) when `require_autorater` is set.
 
 ## 7. ROUTE_PROMOTE and MONITOR

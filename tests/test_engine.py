@@ -147,15 +147,20 @@ def test_foreign_champion_rejected(cfg, key, tmp_path):
     assert res.final_state == State.FAILED
 
 
-def test_existing_champion_and_shadow_regression_block(data_dir, key, tmp_path):
-    # A slow candidate (exemplar-heavy prompt) must be blocked by the shadow latency gate.
-    cfg = make_cfg(
-        data_dir,
-        adapt={"methods": ["apo"], "apo": {"rounds": 1, "max_exemplars": 0}},
-        gates={"max_shadow_p95_latency_ratio": 1.0},
-    )
+def test_shadow_latency_regression_blocks(data_dir, key, tmp_path):
+    # APO adds instruction/exemplar tokens, so the candidate is slower; a strict pre-registered
+    # latency ratio must block it at the shadow gate.
+    cfg = make_cfg(data_dir, adapt={"methods": ["apo"]}, gates={"max_shadow_p95_latency_ratio": 1.0})
+    res = Engine(cfg, tmp_path, auditor_key=key).run()
+    assert res.final_state == State.ROLLED_BACK and res.blocked_by == ["shadow.non_regression"]
 
-    class SlowCandidate(ReferenceModel):
+
+def test_apo_sees_real_model_latency(data_dir, key, tmp_path):
+    """APO evaluates through the injected model factory: a model that is 3x slower with any
+    instruction makes every prompt edit SLA-infeasible, so APO keeps the champion prompt."""
+    cfg = make_cfg(data_dir, adapt={"methods": ["apo"], "apo": {"rounds": 1, "max_exemplars": 0}})
+
+    class SlowWithPrompt(ReferenceModel):
         def predict(self, text):
             p = super().predict(text)
             if self.spec.prompt.instruction:
@@ -163,8 +168,11 @@ def test_existing_champion_and_shadow_regression_block(data_dir, key, tmp_path):
             return p
 
     champion = VariantSpec(base_model=cfg.base_model, labels=cfg.task.labels, prompt=PromptSpec())
-    res = Engine(cfg, tmp_path, auditor_key=key, model_factory=SlowCandidate, champion=champion).run()
-    assert res.final_state == State.ROLLED_BACK and res.blocked_by == ["shadow.non_regression"]
+    eng = Engine(cfg, tmp_path, auditor_key=key, model_factory=SlowWithPrompt, champion=champion)
+    res = eng.run()
+    assert res.final_state == State.ROLLED_BACK and "promotion.significance" in res.blocked_by
+    cand = eng.store.load(eng.sm.records[-1].input_artifacts["variant:candidate"])
+    assert cand["prompt"]["instruction"] == ""
 
 
 def _anchors(n=30):

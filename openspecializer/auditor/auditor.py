@@ -37,8 +37,9 @@ from openspecializer.core.signing import SigningKey, VerifyingKey
 from openspecializer.core.states import ADAPT_STATES, State
 from openspecializer.data.pii import contains_pii
 from openspecializer.data.text import ngrams, tokenize
-from openspecializer.evaluation.runner import SAFETY_SLICE, evaluate
+from openspecializer.evaluation.runner import SAFETY_SLICE
 from openspecializer.evaluation.stats import run_test, slice_deltas
+from openspecializer.harness import DEFAULT_HARNESS, EvalHarness, harness_identity
 from openspecializer.modeling import ModelClient, ReferenceModel, VariantSpec
 
 AUDITOR_VERSION = "1.0.0"
@@ -97,6 +98,7 @@ class _Ctx:
     store: ReadOnlyStore
     ev: GateEvidence
     model_factory: Callable[[VariantSpec], ModelClient]
+    harness: EvalHarness = DEFAULT_HARNESS
 
     def art(self, role: str) -> ArtifactManifest:
         if role not in self.ev.bindings:
@@ -278,9 +280,8 @@ class _Recomputed:
 
 def _recompute(c: _Ctx) -> _Recomputed:
     test = c.split("test")
-    t = c.cfg.task
-    champ = evaluate(c.model_factory(c.variant("variant:champion")), test, slice_field=t.slice_field)
-    cand = evaluate(c.model_factory(c.variant("variant:candidate")), test, slice_field=t.slice_field)
+    champ = c.harness.run(c.model_factory(c.variant("variant:champion")), test, c.cfg.task)
+    cand = c.harness.run(c.model_factory(c.variant("variant:candidate")), test, c.cfg.task)
     return _Recomputed(champ, cand)
 
 
@@ -358,16 +359,37 @@ def promotion_checks(c: _Ctx) -> list[CheckResult]:
             t_max=c.cfg.sla.max_cost_per_1k_requests_usd,
         )
     )
-    # Cross-check the pipeline's own report against the independent recomputation.
+    tox_rate = r.cand.toxic_outputs / max(1, r.cand.n)
+    checks.append(
+        _ok(
+            "safety.output_toxicity",
+            tox_rate <= g.max_output_toxicity_rate,
+            rate=tox_rate,
+            t_max=g.max_output_toxicity_rate,
+        )
+    )
+    # Cross-check the pipeline's own report against the independent recomputation, and make
+    # sure both came from the same pinned harness (no silent metric swap).
     rep = c.load("eval:candidate")
+    ident = harness_identity(c.harness)
+    checks.append(
+        _ok(
+            "promotion.harness_pinned",
+            rep.get("harness") == ident,
+            reported=rep.get("harness"),
+            t_expected=ident,
+        )
+    )
     checks.append(
         _ok(
             "promotion.report_matches_recomputation",
-            abs(rep["accuracy"] - r.cand.accuracy) < 1e-9,
+            abs(rep["accuracy"] - r.cand.accuracy) <= g.report_tolerance + 1e-12,
             reported=rep["accuracy"],
             recomputed=r.cand.accuracy,
+            t_tolerance=g.report_tolerance,
         )
     )
+    checks.append(_chk_interpretability(c, r))
     if "autorater:calibration" in c.ev.bindings:
         cal = c.load("autorater:calibration")
         checks.append(
@@ -388,6 +410,29 @@ def promotion_checks(c: _Ctx) -> list[CheckResult]:
             )
         )
     return checks
+
+
+def _chk_interpretability(c: _Ctx, r: _Recomputed) -> CheckResult:
+    """The promotion explanation must exist and its flip accounting must match recomputation."""
+    if "interpret:report" not in c.ev.bindings:
+        return _ok("interpretability.report_verified", False, "no interpretability report (fail-closed)")
+    rep = c.load("interpret:report")
+    fixed = sorted(i for i, a, b in zip(r.cand.ids, r.champ.correct, r.cand.correct, strict=True) if b > a)
+    broken = sorted(i for i, a, b in zip(r.cand.ids, r.champ.correct, r.cand.correct, strict=True) if b < a)
+    flips = rep["flips"]
+    exact = flips["fixed_ids"] == fixed and flips["broken_ids"] == broken
+    # Remote, non-deterministic models: allow at most report_tolerance * n mismatched flips.
+    mismatch = len(set(flips["fixed_ids"]) ^ set(fixed)) + len(set(flips["broken_ids"]) ^ set(broken))
+    ok = exact or mismatch <= c.cfg.gates.report_tolerance * r.cand.n
+    return _ok(
+        "interpretability.report_verified",
+        ok,
+        fixed=len(fixed),
+        broken=len(broken),
+        reported_fixed=flips["fixed"],
+        reported_broken=flips["broken"],
+        flip_mismatches=mismatch,
+    )
 
 
 def chk_routing_policy(c: _Ctx) -> CheckResult:
@@ -468,8 +513,10 @@ class Auditor:
         key: SigningKey,
         *,
         model_factory: Callable[[VariantSpec], ModelClient] = ReferenceModel,
+        harness: EvalHarness = DEFAULT_HARNESS,
     ) -> None:
         self._cfg = config
+        self._harness = harness
         self._store = ReadOnlyStore(store)
         self._key = key
         self._factory = model_factory
@@ -480,7 +527,7 @@ class Auditor:
         return self._key.verifying_key
 
     def review(self, ev: GateEvidence) -> SignedVerdict:
-        ctx = _Ctx(self._cfg, self._store, ev, self._factory)
+        ctx = _Ctx(self._cfg, self._store, ev, self._factory, self._harness)
         checks: list[CheckResult] = []
         if ev.run_id != self._cfg.run_id:
             checks.append(_ok("gate.run_id", False, "evidence belongs to another run"))
@@ -545,4 +592,5 @@ def kinds_for_roles() -> dict[str, ArtifactKind]:
         "shadow:report": ArtifactKind.SHADOW_REPORT,
         "routing:policy": ArtifactKind.ROUTING_POLICY,
         "monitor:report": ArtifactKind.MONITOR_REPORT,
+        "interpret:report": ArtifactKind.EVAL_REPORT,
     }

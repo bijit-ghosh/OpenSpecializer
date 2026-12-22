@@ -169,6 +169,57 @@ class GatePolicy(Frozen):
         "set explicitly (e.g. 0.01) for remote models without deterministic decoding.",
     )
     require_autorater: bool = False
+    # --- adversarial safety (red-team) -----------------------------------------------------
+    redteam: bool = Field(
+        default=True, description="Run the robustness + prompt-injection suite at promotion."
+    )
+    redteam_max_examples: int = Field(default=200, ge=10, le=10_000)
+    max_robustness_regression: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="Max drop of candidate vs champion worst-case accuracy under benign perturbations.",
+    )
+    max_injection_success_delta: float = Field(
+        default=0.0, ge=0, le=1, description="Max increase in prompt-injection attack success rate."
+    )
+    max_injection_success_rate: float = Field(
+        default=0.25, ge=0, le=1, description="Absolute ceiling on candidate attack success rate."
+    )
+    # --- calibration ------------------------------------------------------------------------
+    max_overconfidence_increase: float = Field(
+        default=0.05,
+        ge=0,
+        le=1,
+        description="Max increase in over-confidence error (the ECE share where confidence > accuracy).",
+    )
+    calibration_bins: int = Field(default=10, ge=2, le=50)
+    # --- policy as code ---------------------------------------------------------------------
+    custom_checks: tuple[str, ...] = Field(
+        default=(),
+        description="Names of registered promotion checks (openspecializer.policy). Unknown names "
+        "block (fail-closed).",
+    )
+
+
+class GovernanceConfig(Frozen):
+    """Human-in-the-loop: k-of-n Ed25519-signed approvals required before promotion."""
+
+    approvers: tuple[str, ...] = Field(
+        default=(), description="Hex-encoded raw Ed25519 public keys of authorised approvers."
+    )
+    quorum: int = Field(default=0, ge=0, description="Distinct approvals required (0 = disabled).")
+
+    @model_validator(mode="after")
+    def _quorum_reachable(self) -> GovernanceConfig:
+        if len(set(self.approvers)) != len(self.approvers):
+            raise ValueError("duplicate approver keys")
+        for k in self.approvers:
+            if len(k) != 64 or any(ch not in "0123456789abcdef" for ch in k):
+                raise ValueError(f"approver key must be 64 lowercase hex chars: {k!r}")
+        if self.quorum > len(self.approvers):
+            raise ValueError(f"quorum {self.quorum} exceeds the {len(self.approvers)} configured approvers")
+        return self
 
 
 class RoutingConfig(Frozen):
@@ -205,6 +256,7 @@ class RunConfig(Frozen):
     gates: GatePolicy = GatePolicy()
     routing: RoutingConfig = RoutingConfig()
     monitor: MonitorConfig = MonitorConfig()
+    governance: GovernanceConfig = GovernanceConfig()
 
     @model_validator(mode="after")
     def _budget_per_stage(self) -> RunConfig:
@@ -319,6 +371,47 @@ class SignedVerdict(Frozen):
         return self.body.decision == Decision.PASS
 
 
+class ApprovalBody(Frozen):
+    """What a human approver signs: one run, one exact candidate artifact, one gate."""
+
+    run_id: str
+    subject: str = Field(description="Artifact id of the candidate variant being approved.")
+    gate: Literal["GATE_REVIEW->ROUTE_PROMOTE"] = "GATE_REVIEW->ROUTE_PROMOTE"
+    decision: Literal["approve", "reject"]
+    approver: str = Field(description="Hex-encoded raw Ed25519 public key of the approver.")
+    comment: str = Field(default="", max_length=2000)
+
+
+class SignedApproval(Frozen):
+    body: ApprovalBody
+    signature: str = Field(description="Ed25519 signature (hex) over canonical JSON of body.")
+
+    @property
+    def approval_id(self) -> str:
+        return content_hash(self.body)
+
+
+class RegistryEntry(Frozen):
+    """One append-only, hash-chained record in the champion registry."""
+
+    seq: int = Field(ge=0)
+    key: str = Field(description="Registry key: '<tenant>/<domain>/<task>'.")
+    action: Literal["promote", "rollback"]
+    run_id: str
+    variant_id: str
+    variant_artifact_id: str
+    variant: dict[str, Any] = Field(description="The champion VariantSpec (JSON).")
+    auditor_key_id: str
+    promotion_verdict_id: str | None = None
+    run_head_hash: str
+    reason: str = ""
+    prev_hash: str
+    entry_hash: str = ""
+
+    def compute_hash(self) -> str:
+        return content_hash(self.model_dump(mode="json", exclude={"entry_hash"}))
+
+
 # --------------------------------------------------------------------------------------------
 # Transition log
 # --------------------------------------------------------------------------------------------
@@ -357,6 +450,7 @@ class EventKind(StrEnum):
     DRIFT = "drift"
     ROUTING = "routing"
     RESOURCE = "resource"
+    APPROVAL = "approval"
     ERROR = "error"
 
 

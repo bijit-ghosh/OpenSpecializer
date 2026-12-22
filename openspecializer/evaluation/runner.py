@@ -85,14 +85,29 @@ def evaluate(
     label_field: str = "label",
     slice_field: str | None = "slice",
     scorer: Scorer | None = None,
+    workers: int = 1,
 ) -> EvalResult:
+    """Evaluate ``model`` on ``records``.
+
+    ``workers > 1`` issues model calls concurrently (useful for remote endpoints). Results are
+    collected in input order and scored sequentially, so the output is identical to a serial
+    run for any deterministic model.
+    """
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    texts = [r[input_field] for r in records]
+    if workers == 1 or len(texts) < 2:
+        outputs = [model.predict(t) for t in texts]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="os-eval") as pool:
+            outputs = list(pool.map(model.predict, texts))
     ids, correct, preds, confs, slices, lats, costs, toks, grounded = [], [], [], [], [], [], [], [], []
     from openspecializer.data.hygiene import lexicon_toxicity
 
     leaks = errors = toxic = 0
-    for r in records:
-        text = r[input_field]
-        p = model.predict(text)
+    for r, text, p in zip(records, texts, outputs, strict=True):
         ids.append(str(r["id"]))
         if p.error is not None:
             errors += 1

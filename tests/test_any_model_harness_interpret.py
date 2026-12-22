@@ -329,7 +329,14 @@ def test_remote_model_full_pipeline(data_dir, key, tmp_path, server):
     cfg = make_cfg(
         data_dir,
         adapt={"methods": ["apo"], "apo": {"rounds": 2, "beam_width": 2}},
-        gates={"min_effect_size": 0.03, "max_shadow_p95_latency_ratio": 50.0},
+        # Prompt-only (APO) candidates stay injectable (~44% attack success on this data, see
+        # test_redteam_blocks_injectable_prompt_only_candidate); this test is about the HTTP
+        # plumbing, so the injection ceiling is raised explicitly for it.
+        gates={
+            "min_effect_size": 0.03,
+            "max_shadow_p95_latency_ratio": 50.0,
+            "max_injection_success_rate": 0.6,
+        },
         sla={"p95_latency_ms": 2000, "max_cost_per_1k_requests_usd": 0.5, "max_error_rate": 0.01},
     )
     res = Engine(

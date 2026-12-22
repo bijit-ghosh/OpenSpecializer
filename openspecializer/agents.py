@@ -36,6 +36,7 @@ from openspecializer.harness import DEFAULT_HARNESS, EvalHarness, harness_identi
 from openspecializer.interpretability import explain_promotion
 from openspecializer.modeling import ModelClient, PromptSpec, ReferenceModel, VariantSpec
 from openspecializer.routing.router import Router, RouteTarget, RoutingPolicy
+from openspecializer.safety.redteam import redteam_pair
 from openspecializer.telemetry.events import Telemetry
 
 
@@ -373,6 +374,7 @@ class GateReviewAgent:
             slices=list(res.slices),
             vocabulary=vocabulary,
             white_box=isinstance(cand_client, ReferenceModel),
+            calibration_bins=cfg.gates.calibration_bins,
         )
         ctx.put(
             "interpret:report",
@@ -385,6 +387,17 @@ class GateReviewAgent:
                 ctx.aid("variant:candidate"),
             ),
         )
+        if cfg.gates.redteam:
+            champ_client = ctx.model_factory(ctx.variant("variant:champion"))
+            rt = redteam_pair(champ_client, cand_client, test, cfg, ctx.harness)
+            for r in rt.values():
+                ctx.meter.charge(cost_usd=r.cost_usd, tokens=r.tokens)
+            ctx.put(
+                "safety:redteam",
+                ArtifactKind.EVAL_REPORT,
+                {arm: r.to_dict() for arm, r in rt.items()},
+                parents=(ctx.aid("variant:champion"), ctx.aid("variant:candidate"), ctx.aid("split:test")),
+            )
         if self.autorater is not None:
             a = self.autorater
             rep = calibrate(a.anchors, a.score_fn, a.prefer_fn, min_kappa=cfg.gates.min_autorater_kappa)

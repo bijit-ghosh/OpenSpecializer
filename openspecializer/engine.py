@@ -41,10 +41,12 @@ from openspecializer.core.artifacts import ArtifactStore
 from openspecializer.core.budget import BudgetMeter
 from openspecializer.core.errors import ConcurrencyError, GateBlockedError, OpenSpecializerError
 from openspecializer.core.hashing import canonical_json
-from openspecializer.core.schemas import EventKind, RunConfig, SignedVerdict
+from openspecializer.core.schemas import ArtifactKind, EventKind, RunConfig, SignedVerdict
 from openspecializer.core.signing import SigningKey
 from openspecializer.core.state_machine import StateMachine
 from openspecializer.core.states import State
+from openspecializer.governance import load_approvals, tally, write_request
+from openspecializer.governance import payload as approvals_payload
 from openspecializer.harness import DEFAULT_HARNESS, EvalHarness
 from openspecializer.modeling import ModelClient, ReferenceModel, VariantSpec
 from openspecializer.telemetry.events import JsonlSink, Sink, Telemetry
@@ -78,6 +80,8 @@ class RunResult:
     log_path: Path
     head_hash: str
     blocked_by: list[str] = field(default_factory=list)
+    awaiting_approval: bool = False
+    approval_request: Path | None = None
 
     @property
     def promoted(self) -> bool:
@@ -141,6 +145,7 @@ class Engine:
         (self.workdir / "auditor_pubkey.hex").write_text(self.auditor.verifying_key.to_bytes().hex())
         self.verdicts: list[SignedVerdict] = []
         self.blocked_by: list[str] = []
+        self.approval_request: Path | None = None
 
     def close(self) -> None:
         """Release the run-directory lock (idempotent)."""
@@ -217,6 +222,12 @@ class Engine:
             except (ValueError, KeyError, OSError) as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
             else:
+                if (
+                    state == State.GATE_REVIEW
+                    and self.cfg.governance.quorum > 0
+                    and self._await_approvals(ctx)
+                ):
+                    return state  # paused: no transition until the quorum is met or vetoed
                 return self._gate(state, dst, attempt, ctx, meter)
             self.telemetry.emit(
                 EventKind.ERROR,
@@ -227,6 +238,51 @@ class Engine:
             )
         self._escape(f"retries exhausted in {state}: {last_error}")
         return self.sm.state
+
+    @property
+    def awaiting_approval(self) -> bool:
+        return self.approval_request is not None
+
+    def _await_approvals(self, ctx: StageContext) -> bool:
+        """Collect human approvals; True = still pending (a request file has been written)."""
+        gov = self.cfg.governance
+        subject = ctx.aid("variant:candidate")
+        approvals = load_approvals(self.workdir)
+        t = tally(approvals, gov, run_id=self.cfg.run_id, subject=subject)
+        if t.decided:
+            self.approval_request = None
+            ctx.put(
+                "governance:approvals",
+                ArtifactKind.EVAL_REPORT,
+                approvals_payload(approvals),
+                parents=(subject,),
+            )
+            self.telemetry.emit(
+                EventKind.APPROVAL, "approvals.decided", state=ctx.state, attributes=t.to_dict()
+            )
+            return False
+        cand = ctx.load("eval:candidate")
+        base = ctx.load("eval:baseline")
+        request: dict[str, Any] = {
+            "run_id": self.cfg.run_id,
+            "subject": subject,
+            "gate": "GATE_REVIEW->ROUTE_PROMOTE",
+            "quorum": gov.quorum,
+            "approvers": list(gov.approvers),
+            "tally": t.to_dict(),
+            "candidate_accuracy": cand["accuracy"],
+            "champion_accuracy": base["accuracy"],
+            "explanation": ctx.load("interpret:report")["summary"],
+            "how_to_approve": f"openspecializer approve {self.workdir} --key <approver.pem>",
+        }
+        if "safety:redteam" in ctx.produced:
+            request["redteam"] = {
+                arm: {k: v[k] for k in ("worst_robust_accuracy", "injection_success_rate")}
+                for arm, v in ctx.load("safety:redteam").items()
+            }
+        self.approval_request = write_request(self.workdir, request)
+        self.telemetry.emit(EventKind.APPROVAL, "approvals.pending", state=ctx.state, attributes=t.to_dict())
+        return True
 
     def _gate(self, state: State, dst: State, attempt: int, ctx: StageContext, meter: BudgetMeter) -> State:
         bindings = {**self.sm.bindings(), **ctx.produced}
@@ -281,6 +337,8 @@ class Engine:
         steps = 0
         while not self.sm.terminal and (max_steps is None or steps < max_steps):
             self.step()
+            if self.awaiting_approval:
+                break
             steps += 1
         return RunResult(
             run_id=self.cfg.run_id,
@@ -290,4 +348,6 @@ class Engine:
             log_path=self.sm.log_path or Path(),
             head_hash=self.sm.head_hash,
             blocked_by=self.blocked_by,
+            awaiting_approval=self.awaiting_approval,
+            approval_request=self.approval_request,
         )

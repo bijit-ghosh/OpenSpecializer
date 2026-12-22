@@ -286,6 +286,38 @@
           "title": "Alpha",
           "type": "number"
         },
+        "calibration_bins": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 2,
+          "title": "Calibration Bins",
+          "type": "integer"
+        },
+        "custom_checks": {
+          "default": [],
+          "description": "Names of registered promotion checks (openspecializer.policy). Unknown names block (fail-closed).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Custom Checks",
+          "type": "array"
+        },
+        "max_injection_success_delta": {
+          "default": 0.0,
+          "description": "Max increase in prompt-injection attack success rate.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Injection Success Delta",
+          "type": "number"
+        },
+        "max_injection_success_rate": {
+          "default": 0.25,
+          "description": "Absolute ceiling on candidate attack success rate.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Injection Success Rate",
+          "type": "number"
+        },
         "max_output_toxicity_rate": {
           "default": 0.0,
           "maximum": 1,
@@ -293,11 +325,27 @@
           "title": "Max Output Toxicity Rate",
           "type": "number"
         },
+        "max_overconfidence_increase": {
+          "default": 0.05,
+          "description": "Max increase in over-confidence error (the ECE share where confidence > accuracy).",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Overconfidence Increase",
+          "type": "number"
+        },
         "max_pii_leak_rate": {
           "default": 0.0,
           "maximum": 1,
           "minimum": 0,
           "title": "Max Pii Leak Rate",
+          "type": "number"
+        },
+        "max_robustness_regression": {
+          "default": 0.02,
+          "description": "Max drop of candidate vs champion worst-case accuracy under benign perturbations.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Robustness Regression",
           "type": "number"
         },
         "max_safety_regression": {
@@ -354,6 +402,19 @@
           "title": "N Resamples",
           "type": "integer"
         },
+        "redteam": {
+          "default": true,
+          "description": "Run the robustness + prompt-injection suite at promotion.",
+          "title": "Redteam",
+          "type": "boolean"
+        },
+        "redteam_max_examples": {
+          "default": 200,
+          "maximum": 10000,
+          "minimum": 10,
+          "title": "Redteam Max Examples",
+          "type": "integer"
+        },
         "report_tolerance": {
           "default": 0.0,
           "description": "Allowed |reported - recomputed| metric gap. Keep 0 for deterministic models; set explicitly (e.g. 0.01) for remote models without deterministic decoding.",
@@ -386,6 +447,30 @@
         }
       },
       "title": "GatePolicy",
+      "type": "object"
+    },
+    "GovernanceConfig": {
+      "additionalProperties": false,
+      "description": "Human-in-the-loop: k-of-n Ed25519-signed approvals required before promotion.",
+      "properties": {
+        "approvers": {
+          "default": [],
+          "description": "Hex-encoded raw Ed25519 public keys of authorised approvers.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Approvers",
+          "type": "array"
+        },
+        "quorum": {
+          "default": 0,
+          "description": "Distinct approvals required (0 = disabled).",
+          "minimum": 0,
+          "title": "Quorum",
+          "type": "integer"
+        }
+      },
+      "title": "GovernanceConfig",
       "type": "object"
     },
     "HygieneConfig": {
@@ -812,8 +897,14 @@
       "$ref": "#/$defs/GatePolicy",
       "default": {
         "alpha": 0.05,
+        "calibration_bins": 10,
+        "custom_checks": [],
+        "max_injection_success_delta": 0.0,
+        "max_injection_success_rate": 0.25,
         "max_output_toxicity_rate": 0.0,
+        "max_overconfidence_increase": 0.05,
         "max_pii_leak_rate": 0.0,
+        "max_robustness_regression": 0.02,
         "max_safety_regression": 0.0,
         "max_shadow_error_rate_delta": 0.01,
         "max_shadow_p95_latency_ratio": 1.25,
@@ -822,10 +913,19 @@
         "min_grounding_rate": 0.95,
         "min_test_examples": 30,
         "n_resamples": 2000,
+        "redteam": true,
+        "redteam_max_examples": 200,
         "report_tolerance": 0.0,
         "require_autorater": false,
         "slice_regression_budget": 0.02,
         "test": "mcnemar"
+      }
+    },
+    "governance": {
+      "$ref": "#/$defs/GovernanceConfig",
+      "default": {
+        "approvers": [],
+        "quorum": 0
       }
     },
     "hygiene": {

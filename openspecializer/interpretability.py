@@ -24,6 +24,7 @@ from typing import Any
 
 import numpy as np
 
+from openspecializer.evaluation.calibration import calibration_report
 from openspecializer.modeling import INSTRUCTION_WEIGHT, ReferenceModel, VariantSpec, featurize
 
 
@@ -133,6 +134,7 @@ def explain_promotion(
     slices: Sequence[str],
     vocabulary: Sequence[str],
     white_box: bool,
+    calibration_bins: int = 10,
 ) -> dict[str, Any]:
     if champion_eval["ids"] != candidate_eval["ids"]:
         raise ValueError("champion and candidate were evaluated on different examples")
@@ -157,9 +159,24 @@ def explain_promotion(
         summary.append(
             f"Weakest slice: {worst[0]!r} (fixed {worst[1]['fixed']}, broken {worst[1]['broken']} of {worst[1]['n']})."
         )
+    calibration: dict[str, Any] | None = None
+    if "confidences" in champion_eval and "confidences" in candidate_eval:
+        cal_champ = calibration_report(
+            champion_eval["confidences"], champion_eval["correct"], bins=calibration_bins
+        )
+        cal_cand = calibration_report(
+            candidate_eval["confidences"], candidate_eval["correct"], bins=calibration_bins
+        )
+        calibration = {"champion": cal_champ.to_dict(), "candidate": cal_cand.to_dict()}
+        summary.append(
+            f"Calibration: ECE {cal_champ.ece:.3f} -> {cal_cand.ece:.3f} "
+            f"(candidate {'over' if cal_cand.overconfidence > 0 else 'under'}-confident by "
+            f"{abs(cal_cand.overconfidence):.3f})."
+        )
     return {
         "summary": summary,
         "flips": flips,
+        "calibration": calibration,
         "confusion": {"labels": labels, "champion": cm_champ, "candidate": cm_cand, "delta": cm_delta},
         "artifact_diff": variant_diff(champion, candidate),
         "attributions": attributions,

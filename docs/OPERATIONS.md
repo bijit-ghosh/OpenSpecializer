@@ -16,7 +16,8 @@ export OPENSPECIALIZER_AUDITOR_KEY_PATH=/secure/auditor.pem
 
 ```bash
 openspecializer run --config configs/<domain>.yaml --workdir /var/lib/openspecializer/runs
-# exit codes: 0 COMPLETED (or checkpointed), 2 ROLLED_BACK (gate blocked), 3 FAILED, 1 error
+# exit codes: 0 COMPLETED (or checkpointed), 2 ROLLED_BACK (gate blocked), 3 FAILED,
+#             5 awaiting human approval (see docs/GOVERNANCE.md), 1 error
 ```
 
 Checkpoint/resume: re-run the same command after a crash. The engine re-validates the log chain and continues
@@ -30,6 +31,17 @@ jq '.body.checks[] | select(.passed == false)' runs/<run_id>/verdicts/*.json
 
 Each failed check carries `observed` values and `threshold`s. The `blocked_by` field of the run output lists
 failing check names.
+
+## Model cards, approvals and the registry
+
+```bash
+openspecializer report runs/<run_id> --out runs/<run_id>/MODEL_CARD.md     # refuses unverifiable runs
+openspecializer approve runs/<run_id> --key approver.pem [--reject]          # when exit code was 5
+openspecializer registry register runs/<run_id> --registry registry.jsonl --auditor-pubkey <hex>
+openspecializer registry rollback <tenant>/<domain>/<task> --registry registry.jsonl --reason "<incident>"
+```
+
+See [GOVERNANCE.md](GOVERNANCE.md) for details.
 
 ## Rollback and kill switch
 
@@ -54,5 +66,6 @@ python scripts/production_readiness.py --json readiness-report.json
 
 The scorecard gates are: required files and docs, lint and format, strict typing, security scan, tests with at
 least 90% coverage, end-to-end promotion with significance, bit-for-bit reproducibility, tamper detection,
-fail-closed behavior, no false rollbacks across 8 independent seeds, and drift detection with rollback. CI runs it on every push. Tagging `v*` on `main` runs it again, builds the wheel and the
+fail-closed behavior, no false rollbacks across 8 independent seeds, drift detection with rollback, blocking an
+injectable candidate, and the human-approval quorum flow. CI runs it on every push. Tagging `v*` on `main` runs it again, builds the wheel and the
 container, and attaches the report. Promote a tag only when the scorecard is green.

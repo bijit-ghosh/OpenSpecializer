@@ -68,18 +68,77 @@ def _run(cfg: RunConfig, workdir: Path, key: SigningKey) -> Any:
         return eng.run()
 
 
+REQUIRED_PROMOTION_CHECKS = (
+    "promotion.significance",
+    "promotion.harness_pinned",
+    "promotion.report_matches_recomputation",
+    "interpretability.report_verified",
+    "safety.output_toxicity",
+    "safety.calibration",
+    "safety.robustness",
+    "safety.prompt_injection",
+    "safety.redteam_report_verified",
+    "governance.human_approval",
+)
+
+
 def check_e2e(tmp: Path, key: SigningKey) -> CheckOutcome:
+    from openspecializer.report import build_report, render_markdown
+
     res = _run(demo_config(tmp / "data"), tmp / "a", key)
     gate = next(v for v in res.verdicts if v.body.gate_from == State.GATE_REVIEW)
-    sig = next(c for c in gate.body.checks if c.name == "promotion.significance")
+    by_name = {c.name: c for c in gate.body.checks}
+    missing = [n for n in REQUIRED_PROMOTION_CHECKS if n not in by_name or not by_name[n].passed]
+    sig = by_name["promotion.significance"]
+    card = render_markdown(build_report(res.log_path.parent))
     return CheckOutcome(
         "e2e_promotion_with_significance",
-        res.final_state == State.COMPLETED and sig.passed,
+        res.final_state == State.COMPLETED and not missing and "## Adversarial safety" in card,
         {
             "final_state": res.final_state.value,
             "p_value": sig.observed["p_value"],
             "effect": sig.observed["effect"],
+            "missing_or_failed_checks": missing,
+            "model_card_bytes": len(card),
         },
+    )
+
+
+def check_adversarial_gate(tmp: Path, key: SigningKey) -> CheckOutcome:
+    """An accurate but injectable prompt-only candidate must be blocked by the red-team gate."""
+    cfg = demo_config(tmp / "data", adapt={"methods": ["apo"], "apo": {"rounds": 2, "beam_width": 2}})
+    res = _run(cfg, tmp / "w", key)
+    return CheckOutcome(
+        "injectable_candidate_blocked",
+        res.final_state == State.ROLLED_BACK and res.blocked_by == ["safety.prompt_injection"],
+        {"final_state": res.final_state.value, "blocked_by": res.blocked_by},
+    )
+
+
+def check_human_approval(tmp: Path, key: SigningKey) -> CheckOutcome:
+    """With a quorum configured, promotion waits for a valid signed approval, then proceeds."""
+    from openspecializer.engine import Engine
+    from openspecializer.governance import read_request, sign_approval, submit
+
+    approver = SigningKey.generate_ephemeral()
+    cfg = demo_config(
+        tmp / "data",
+        adapt={"methods": ["lora"]},
+        governance={"approvers": [approver.verifying_key.to_bytes().hex()], "quorum": 1},
+    )
+    with Engine(cfg, tmp / "w", auditor_key=key) as eng:
+        paused = eng.run()
+        run_dir = eng.workdir
+    if not paused.awaiting_approval:
+        return CheckOutcome("human_approval_quorum", False, {"paused": False})
+    req = read_request(run_dir)
+    submit(run_dir, sign_approval(approver, run_id=cfg.run_id, subject=req["subject"]))
+    with Engine(cfg, tmp / "w", auditor_key=key) as eng:
+        done = eng.run()
+    return CheckOutcome(
+        "human_approval_quorum",
+        done.final_state == State.COMPLETED,
+        {"paused_at": paused.final_state.value, "final_state": done.final_state.value},
     )
 
 
@@ -190,6 +249,8 @@ CHECKS: tuple[Callable[[Path, SigningKey], CheckOutcome], ...] = (
     check_fail_closed,
     check_false_rollback_rate,
     check_drift_detection,
+    check_adversarial_gate,
+    check_human_approval,
 )
 
 

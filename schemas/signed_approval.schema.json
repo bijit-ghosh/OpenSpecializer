@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "ApprovalBody": {
+      "additionalProperties": false,
+      "description": "What a human approver signs: one run, one exact candidate artifact, one gate.",
+      "properties": {
+        "approver": {
+          "description": "Hex-encoded raw Ed25519 public key of the approver.",
+          "title": "Approver",
+          "type": "string"
+        },
+        "comment": {
+          "default": "",
+          "maxLength": 2000,
+          "title": "Comment",
+          "type": "string"
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "reject"
+          ],
+          "title": "Decision",
+          "type": "string"
+        },
+        "gate": {
+          "const": "GATE_REVIEW->ROUTE_PROMOTE",
+          "default": "GATE_REVIEW->ROUTE_PROMOTE",
+          "title": "Gate",
+          "type": "string"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "subject": {
+          "description": "Artifact id of the candidate variant being approved.",
+          "title": "Subject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "subject",
+        "decision",
+        "approver"
+      ],
+      "title": "ApprovalBody",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "body": {
+      "$ref": "#/$defs/ApprovalBody"
+    },
+    "signature": {
+      "description": "Ed25519 signature (hex) over canonical JSON of body.",
+      "title": "Signature",
+      "type": "string"
+    }
+  },
+  "required": [
+    "body",
+    "signature"
+  ],
+  "title": "SignedApproval",
+  "type": "object"
+}

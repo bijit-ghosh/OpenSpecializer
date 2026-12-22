@@ -4,6 +4,7 @@ and bit-for-bit reproducibility by replay."""
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,12 +54,26 @@ def verify_run_dir(run_dir: str | Path, verifying_key: VerifyingKey | None = Non
             errors.append(f"transition {rec.seq} references missing/invalid verdict {rec.verdict_id}")
     store = ArtifactStore(d / "artifacts")
     n_art = 0
-    for aid in sorted(set(sm.bindings().values())):
+    # Every artifact and every stored payload is checked, not only the final bindings: a
+    # rollback drops the candidate from the bindings but its evidence must still be intact.
+    bound = set(sm.bindings().values())
+    for rec in sm.records:
+        bound |= set(rec.input_artifacts.values()) | set(rec.output_artifacts.values())
+    known = set(store.artifact_ids())
+    for aid in sorted(bound - known):
+        errors.append(f"transition log references missing artifact {aid}")
+    for aid in sorted(known):
         try:
             store.get_payload(store.get(aid).payload_sha256)
             n_art += 1
         except IntegrityError as exc:
             errors.append(str(exc))
+    for digest in store.payload_digests():
+        try:
+            store.get_payload(digest)
+        except IntegrityError as exc:
+            if str(exc) not in errors:
+                errors.append(str(exc))
     return VerifyReport(
         cfg.run_id, len(sm.records), sm.state.value, sm.head_hash, len(verdicts), n_art, errors
     )
@@ -75,6 +90,10 @@ def replay(run_dir: str | Path, auditor_key: SigningKey, base_dir: str | Path = 
         tempfile.TemporaryDirectory() as tmp,
         Engine(cfg, tmp, auditor_key=auditor_key, base_dir=base_dir) as eng,
     ):
+        # Human approvals are inputs, not outputs: carry them over so a governed run replays.
+        src = d / "approvals"
+        if src.exists():
+            shutil.copytree(src, eng.workdir / "approvals", dirs_exist_ok=True)
         result = eng.run()
     return result.head_hash == original, original, result.head_hash
 

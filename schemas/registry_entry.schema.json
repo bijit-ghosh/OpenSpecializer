@@ -1,0 +1,90 @@
+{
+  "additionalProperties": false,
+  "description": "One append-only, hash-chained record in the champion registry.",
+  "properties": {
+    "action": {
+      "enum": [
+        "promote",
+        "rollback"
+      ],
+      "title": "Action",
+      "type": "string"
+    },
+    "auditor_key_id": {
+      "title": "Auditor Key Id",
+      "type": "string"
+    },
+    "entry_hash": {
+      "default": "",
+      "title": "Entry Hash",
+      "type": "string"
+    },
+    "key": {
+      "description": "Registry key: '<tenant>/<domain>/<task>'.",
+      "title": "Key",
+      "type": "string"
+    },
+    "prev_hash": {
+      "title": "Prev Hash",
+      "type": "string"
+    },
+    "promotion_verdict_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Promotion Verdict Id"
+    },
+    "reason": {
+      "default": "",
+      "title": "Reason",
+      "type": "string"
+    },
+    "run_head_hash": {
+      "title": "Run Head Hash",
+      "type": "string"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "variant": {
+      "additionalProperties": true,
+      "description": "The champion VariantSpec (JSON).",
+      "title": "Variant",
+      "type": "object"
+    },
+    "variant_artifact_id": {
+      "title": "Variant Artifact Id",
+      "type": "string"
+    },
+    "variant_id": {
+      "title": "Variant Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "seq",
+    "key",
+    "action",
+    "run_id",
+    "variant_id",
+    "variant_artifact_id",
+    "variant",
+    "auditor_key_id",
+    "run_head_hash",
+    "prev_hash"
+  ],
+  "title": "RegistryEntry",
+  "type": "object"
+}

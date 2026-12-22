@@ -121,6 +121,8 @@ def test_cli_readiness(capsys, monkeypatch):
         *readiness.CHECKS[:4],
         functools.partial(readiness.check_false_rollback_rate, seeds=2),
         functools.partial(readiness.check_drift_detection, seeds=1),
+        readiness.check_adversarial_gate,
+        readiness.check_human_approval,
     )
     monkeypatch.setattr(readiness, "CHECKS", fast)
     assert main(["readiness", "--json"]) == 0

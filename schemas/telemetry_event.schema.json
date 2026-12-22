@@ -9,6 +9,7 @@
         "drift",
         "routing",
         "resource",
+        "approval",
         "error"
       ],
       "title": "EventKind",

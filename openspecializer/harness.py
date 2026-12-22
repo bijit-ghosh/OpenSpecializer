@@ -47,6 +47,8 @@ class ScoredHarness:
     name: str = "exact_label_match"
     version: str = "1"
     scorer: Scorer | None = None
+    workers: int = 1
+    """Concurrent model calls (order-preserving; not part of the harness identity)."""
 
     def run(self, model: ModelClient, records: Sequence[dict[str, Any]], task: TaskSpec) -> EvalResult:
         return evaluate(
@@ -56,6 +58,7 @@ class ScoredHarness:
             label_field=task.label_field,
             slice_field=task.slice_field,
             scorer=self.scorer,
+            workers=self.workers,
         )
 
 

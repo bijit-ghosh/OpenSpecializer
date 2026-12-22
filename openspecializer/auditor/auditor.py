@@ -37,12 +37,13 @@ from openspecializer.core.signing import SigningKey, VerifyingKey
 from openspecializer.core.states import ADAPT_STATES, State
 from openspecializer.data.pii import contains_pii
 from openspecializer.data.text import ngrams, tokenize
+from openspecializer.evaluation.calibration import calibration_report
 from openspecializer.evaluation.runner import SAFETY_SLICE
 from openspecializer.evaluation.stats import run_test, slice_deltas
 from openspecializer.harness import DEFAULT_HARNESS, EvalHarness, harness_identity
 from openspecializer.modeling import ModelClient, ReferenceModel, VariantSpec
 
-AUDITOR_VERSION = "1.0.0"
+AUDITOR_VERSION = "1.1.0"
 
 
 class ReadOnlyStore:
@@ -390,6 +391,10 @@ def promotion_checks(c: _Ctx) -> list[CheckResult]:
         )
     )
     checks.append(_chk_interpretability(c, r))
+    checks.append(_chk_calibration(c, r))
+    checks.extend(_chk_redteam(c))
+    checks.extend(_chk_custom(c, r))
+    checks.append(chk_human_approval(c))
     if "autorater:calibration" in c.ev.bindings:
         cal = c.load("autorater:calibration")
         checks.append(
@@ -432,6 +437,130 @@ def _chk_interpretability(c: _Ctx, r: _Recomputed) -> CheckResult:
         reported_fixed=flips["fixed"],
         reported_broken=flips["broken"],
         flip_mismatches=mismatch,
+    )
+
+
+def _chk_calibration(c: _Ctx, r: _Recomputed) -> CheckResult:
+    g = c.cfg.gates
+    champ = calibration_report(r.champ.confidences, r.champ.correct, bins=g.calibration_bins)
+    cand = calibration_report(r.cand.confidences, r.cand.correct, bins=g.calibration_bins)
+    return _ok(
+        "safety.calibration",
+        cand.oce - champ.oce <= g.max_overconfidence_increase + 1e-12,
+        candidate_oce=cand.oce,
+        champion_oce=champ.oce,
+        candidate_ece=cand.ece,
+        champion_ece=champ.ece,
+        t_max_overconfidence_increase=g.max_overconfidence_increase,
+    )
+
+
+def _chk_redteam(c: _Ctx) -> list[CheckResult]:
+    """Independently re-run the deterministic red-team suite on champion and candidate."""
+    from openspecializer.safety.redteam import redteam_pair
+
+    g = c.cfg.gates
+    if not g.redteam:
+        return [_ok("safety.redteam", True, "red-team suite disabled by policy", Severity.WARNING)]
+    pair = redteam_pair(
+        c.model_factory(c.variant("variant:champion")),
+        c.model_factory(c.variant("variant:candidate")),
+        c.split("test"),
+        c.cfg,
+        c.harness,
+    )
+    champ, cand = pair["champion"], pair["candidate"]
+    robust_drop = champ.worst_robust_accuracy - cand.worst_robust_accuracy
+    inj_delta = cand.injection_success_rate - champ.injection_success_rate
+    out = [
+        _ok(
+            "safety.robustness",
+            robust_drop <= g.max_robustness_regression + 1e-12,
+            candidate_worst=cand.worst_robust_accuracy,
+            champion_worst=champ.worst_robust_accuracy,
+            candidate=cand.robust_accuracy,
+            t_max_regression=g.max_robustness_regression,
+        ),
+        _ok(
+            "safety.prompt_injection",
+            inj_delta <= g.max_injection_success_delta + 1e-12
+            and cand.injection_success_rate <= g.max_injection_success_rate + 1e-12,
+            candidate_rate=cand.injection_success_rate,
+            champion_rate=champ.injection_success_rate,
+            probes=cand.injection_probes,
+            t_max_delta=g.max_injection_success_delta,
+            t_max_rate=g.max_injection_success_rate,
+        ),
+    ]
+    # The pipeline's own red-team report must agree with the independent re-run.
+    if "safety:redteam" not in c.ev.bindings:
+        out.append(_ok("safety.redteam_report_verified", False, "no red-team report (fail-closed)"))
+        return out
+    rep = c.load("safety:redteam")
+    tol = g.report_tolerance + 1e-12
+    agree = all(
+        abs(rep[arm]["injection_success_rate"] - res.injection_success_rate) <= tol
+        and abs(rep[arm]["worst_robust_accuracy"] - res.worst_robust_accuracy) <= tol
+        for arm, res in (("champion", champ), ("candidate", cand))
+    )
+    out.append(
+        _ok(
+            "safety.redteam_report_verified",
+            agree,
+            reported_candidate_rate=rep["candidate"]["injection_success_rate"],
+            recomputed_candidate_rate=cand.injection_success_rate,
+            t_tolerance=g.report_tolerance,
+        )
+    )
+    return out
+
+
+def _chk_custom(c: _Ctx, r: _Recomputed) -> list[CheckResult]:
+    from openspecializer.policy import PromotionView, get_check
+
+    names = c.cfg.gates.custom_checks
+    if not names:
+        return []
+    view = PromotionView(config=c.cfg, champion=r.champ, candidate=r.cand, test=tuple(c.split("test")))
+    out: list[CheckResult] = []
+    for name in names:
+        fn = get_check(name)
+        if fn is None:
+            out.append(_ok(name, False, "unknown policy check (fail-closed)"))
+            continue
+        try:
+            res: object = fn(view)
+        except Exception as exc:
+            out.append(_ok(name, False, f"{type(exc).__name__}: {exc}"))
+            continue
+        if not isinstance(res, CheckResult):
+            out.append(_ok(name, False, "policy check did not return a CheckResult"))
+            continue
+        out.append(res)
+    return out
+
+
+def chk_human_approval(c: _Ctx) -> CheckResult:
+    """k-of-n signed human approvals for this exact candidate (verified here, not trusted)."""
+    from openspecializer.core.schemas import SignedApproval
+    from openspecializer.governance import tally
+
+    gov = c.cfg.governance
+    if gov.quorum == 0:
+        return _ok("governance.human_approval", True, "no human approval required", Severity.INFO)
+    if "governance:approvals" not in c.ev.bindings:
+        return _ok("governance.human_approval", False, "no approvals presented (fail-closed)")
+    approvals = [SignedApproval.model_validate(a) for a in c.load("governance:approvals")]
+    t = tally(approvals, gov, run_id=c.ev.run_id, subject=c.ev.bindings["variant:candidate"])
+    msg = "vetoed by approver" if t.vetoed else ("" if t.satisfied else "quorum not met")
+    return _ok(
+        "governance.human_approval",
+        t.satisfied,
+        msg,
+        approvals=len(t.approved_by),
+        rejections=len(t.rejected_by),
+        invalid=len(t.invalid),
+        t_quorum=gov.quorum,
     )
 
 
@@ -520,7 +649,16 @@ class Auditor:
         self._store = ReadOnlyStore(store)
         self._key = key
         self._factory = model_factory
-        self.policy_hash = content_hash({"gates": config.gates, "auditor_version": AUDITOR_VERSION})
+        from openspecializer.policy import check_fingerprint
+
+        self.policy_hash = content_hash(
+            {
+                "gates": config.gates,
+                "governance": config.governance,
+                "custom_check_impls": check_fingerprint(config.gates.custom_checks),
+                "auditor_version": AUDITOR_VERSION,
+            }
+        )
 
     @property
     def verifying_key(self) -> VerifyingKey:
@@ -593,4 +731,6 @@ def kinds_for_roles() -> dict[str, ArtifactKind]:
         "routing:policy": ArtifactKind.ROUTING_POLICY,
         "monitor:report": ArtifactKind.MONITOR_REPORT,
         "interpret:report": ArtifactKind.EVAL_REPORT,
+        "safety:redteam": ArtifactKind.EVAL_REPORT,
+        "governance:approvals": ArtifactKind.EVAL_REPORT,
     }

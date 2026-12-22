@@ -107,5 +107,12 @@ class ArtifactStore:
         visit(artifact_id)
         return list(seen)
 
+    def artifact_ids(self) -> list[str]:
+        """Every manifest id in the store (sorted)."""
+        return sorted("sha256:" + p.stem for p in (self.root / "manifests").glob("*.json"))
+
+    def payload_digests(self) -> list[str]:
+        return sorted("sha256:" + p.name for p in (self.root / "objects").iterdir() if p.is_file())
+
     def _mpath(self, artifact_id: str) -> Path:
         return self.root / "manifests" / f"{artifact_id.split(':', 1)[-1]}.json"

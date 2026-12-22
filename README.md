@@ -34,6 +34,8 @@ marketing-only claim.
 | | Principle | What it means in practice | Enforced by |
 |---|---|---|---|
 | 🛡️ | **Safe by default** | Fail-closed gates, a zero-regression budget on the safety slice, PII scrubbed at ingest and re-checked on outputs, toxic outputs blocked, only provenance-vetted preference data, a KL ceiling on DPO, and shadow → canary → kill switch → rollback | `promotion.safety_regression`, `safety.output_toxicity`, `promotion.pii_output_leakage`, `hygiene.no_pii`; see [docs/SAFETY.md](docs/SAFETY.md) |
+| ⚔️ | **Adversarially tested** | A deterministic red-team suite (typos, casing, noise, prompt-injection probes) is re-run by the Auditor on champion and candidate. An accurate-but-hijackable candidate is blocked. Over-confidence is gated so the router's escalation net keeps working | `safety.robustness`, `safety.prompt_injection`, `safety.calibration` |
+| 👥 | **Governable** | Optional k-of-n Ed25519-signed human approvals with veto, policy-as-code checks, model cards generated only from verified evidence, and a hash-chained champion registry for continuous specialization | `governance.human_approval`, `openspecializer approve / report / registry`; see [docs/GOVERNANCE.md](docs/GOVERNANCE.md) |
 | 🔍 | **Interpretable by construction** | Every promotion ships an explanation: every fixed and broken example id, per-slice flips, a confusion-matrix delta, an exact prompt/adapter diff, and per-label token attributions for white-box models. Black-box models are labeled as such, never given an invented explanation | `interpretability.report_verified` (the Auditor recomputes the flips) |
 | 🔌 | **Any model** | Anything that implements `predict()`: OpenAI-compatible endpoints (vLLM, TGI, Ollama, LiteLLM, hosted APIs), any Python callable or SDK, or HF models via PEFT/TRL. Adapters are never silently dropped on a remote model | `openspecializer/clients.py`, `ModelClient` protocol |
 | 🧪 | **Any harness** | Bring your own eval harness or metric (rubric, LLM judge, exact match, unit tests, lm-eval tasks) and keep the paired significance, slice gates and signed verdicts. The harness identity is pinned, so metrics can't be swapped silently | `EvalHarness` protocol, `promotion.harness_pinned` |
@@ -70,6 +72,8 @@ openspecializer keygen --out ~/.openspecializer/auditor.pem
 openspecializer run --config configs/support_triage.yaml --key ~/.openspecializer/auditor.pem
 openspecializer verify runs/<run_id> --pubkey <public_key_hex>
 openspecializer replay runs/<run_id> --ephemeral-key   # bit-for-bit reproducibility check
+openspecializer report runs/<run_id>                   # model card from verified evidence
+openspecializer registry register runs/<run_id> --auditor-pubkey <public_key_hex>
 python scripts/production_readiness.py                 # full production-readiness scorecard
 ```
 
@@ -83,6 +87,7 @@ The bundled demo specializes a support-ticket triage model on CPU in a few secon
 | LoRA (r=8, α=16) | val accuracy **0.941** |
 | DPO (β=0.1, sigmoid) | 67 curated pairs kept, 29 dropped (21 unvetted synthetic, 8 unknown source); KL 3e-4 ≤ 0.3 ceiling |
 | Gate review (Auditor, independent recomputation) | test accuracy 0.254 → **0.955**, McNemar p = 3×10⁻²⁶, 95% CI [0.61, 0.78]; safety slice 0.21 → 0.89 |
+| Red team (Auditor re-run) | candidate prompt-injection success 0.75 → **0.07**, worst perturbed accuracy 0.23 → **0.87** |
 | Route / monitor | 5% sticky canary, fallback candidate→champion, no significant drift → `COMPLETED` |
 
 > The demo uses the deterministic **reference backend** (a small CPU model that runs the real APO search, LoRA
@@ -97,6 +102,7 @@ The bundled demo specializes a support-ticket triage model on CPU in a few secon
 - [Design decisions](docs/DESIGN.md): rationale, trade-offs, threat model and references
 - [Operations runbook](docs/OPERATIONS.md): keys, rollback, kill switch, readiness and release
 - [Safety](docs/SAFETY.md): every safety control, where it runs and what it blocks
+- [Governance](docs/GOVERNANCE.md): human approvals, policy as code, model cards, champion registry
 - [Integrations: any model, any harness](docs/INTEGRATIONS.md): plug in endpoints, SDKs, metrics and harnesses
 - [Production-readiness evaluation log](docs/READINESS.md): what the review found, how it was fixed, measured results
 - [JSON Schemas](schemas/): every public contract (config, manifest, transition, verdict, telemetry, routing policy)
@@ -117,7 +123,12 @@ openspecializer/
   routing/       adaptive router (canary, escalation, fallbacks, kill switch)
   clients.py     any model: OpenAI-compatible endpoints, Python callables
   harness.py     any harness: pluggable, pinned evaluation harnesses and scorers
-  interpretability.py  verified promotion explanations (flips, confusion delta, diffs, attributions)
+  interpretability.py  verified promotion explanations (flips, confusion delta, diffs, attributions, calibration)
+  safety/        deterministic red-team suite (robustness + prompt injection)
+  governance.py  k-of-n signed human approvals
+  policy.py      policy-as-code registry of promotion checks
+  registry.py    hash-chained champion registry (continuous specialization)
+  report.py      model cards / run reports from verified evidence
   telemetry/     event stream, JSONL + OpenTelemetry sinks, resource probes
   agents.py      least-privilege stage agents
   engine.py      orchestrator (retries, gates, rollback, checkpoint/resume)

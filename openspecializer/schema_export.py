@@ -9,7 +9,9 @@ from pydantic import BaseModel
 
 from openspecializer.core.schemas import (
     ArtifactManifest,
+    RegistryEntry,
     RunConfig,
+    SignedApproval,
     SignedVerdict,
     TelemetryEvent,
     TransitionRecord,
@@ -25,6 +27,8 @@ CONTRACTS: dict[str, type[BaseModel]] = {
     "telemetry_event": TelemetryEvent,
     "variant_spec": VariantSpec,
     "routing_policy": RoutingPolicy,
+    "signed_approval": SignedApproval,
+    "registry_entry": RegistryEntry,
 }
 
 

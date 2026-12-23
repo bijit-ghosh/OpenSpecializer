@@ -26,7 +26,7 @@ jobs:
       - run: cyclonedx-py environment --output-format JSON --output-file sbom.cdx.json
       - run: sha256sum dist/* sbom.cdx.json readiness-report.json > SHA256SUMS
       - run: docker build -t openspecializer:${{ github.ref_name }} .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: |

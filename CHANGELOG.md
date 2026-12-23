@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0 (2026-12-23)
+
+* **Staged rollout**: `monitor.ramp` (for example `[0.05, 0.25, 0.5]`) serves the monitoring window in steps of
+  increasing canary weight with sticky bucketing. It halts at the first drifting step. The Auditor re-judges every
+  step and refuses an incomplete ramp. The agent and the Auditor share one drift rule (`evaluation/drift.py`),
+  Bonferroni over tests × steps.
+* **Fairness**: `gates.fairness_field` enables `fairness.group_disparity`, which blocks a widening accuracy gap
+  across a protected attribute. Too few groups or a missing field fails closed.
+* **Statistical power**: `promotion.adequately_powered` (advisory) flags non-significant results from under-powered
+  test splits as inconclusive, with the required n and the minimum detectable effect. Also `openspecializer power`
+  for planning.
+* **Resilient remote models**: `RetryPolicy` (backoff, `Retry-After`, transient failures only), an
+  endpoint-wide `RateLimiter` and a `CircuitBreaker` that fails fast as error predictions
+  (`openspecializer.resilience`).
+* **Cascade optimizer**: `routing.cascade.optimize_cascade` and `openspecializer cascade` choose the cost-optimal
+  escalation threshold under an explicit accuracy budget, with the Pareto frontier.
+* **Evidence bundles**: `openspecializer bundle` writes deterministic, byte-identical `.tar.gz` bundles with a
+  per-file digest manifest. Safe extraction rejects traversal, links, unexpected paths and digest mismatches.
+  `verify` accepts bundles.
+* **Operator commands**: `plan` (dry run and config lint; exit 1 on problems), `status`, `diff`, `metrics`
+  (Prometheus text exposition) and `cycle` (one continuous-specialization step against the registry).
+* **Supply chain**: a `pip-audit` CI job; releases run `pip-audit` and attach a CycloneDX SBOM and `SHA256SUMS`.
+* The CLI exits cleanly on a closed pipe.
+* Readiness: two new runtime gates, `staged_rollout_halts_on_drift` and `evidence_bundle_roundtrip` (16 gates in
+  total).
+
 ## 0.3.0 (2026-12-22)
 
 * **Adversarial safety**: a deterministic red-team suite (`openspecializer.safety`) covering typos, casing,

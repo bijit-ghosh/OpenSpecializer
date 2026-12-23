@@ -11,6 +11,9 @@ Governance rules hold for remote models too:
 * **No silent adapter drop.** A variant that carries LoRA/DPO deltas is only served when the
   operator maps its ``variant_id`` to a served adapter model; otherwise construction raises.
 * **Errors are data, not exceptions**, so router fallbacks and shadow error rates see them.
+* **Resilience is explicit**: opt-in bounded retries with backoff on transient failures
+  (429/5xx/timeouts, honouring ``Retry-After``), an endpoint-wide rate limiter, and a circuit
+  breaker that fails fast (as error predictions) while an endpoint is down.
 * **Credentials** are read from an environment variable at call time and never stored in
   artifacts, manifests or telemetry. Plain ``http`` is refused except for loopback hosts.
 """
@@ -29,6 +32,7 @@ from urllib.parse import urlparse
 
 from openspecializer.core.errors import BackendUnavailableError, ConfigError
 from openspecializer.modeling import ModelClient, Prediction, VariantSpec
+from openspecializer.resilience import CircuitBreaker, RateLimiter, RetryPolicy, retry_after_seconds
 
 Transport = Callable[[str, bytes, dict[str, str], float], dict[str, Any]]
 
@@ -88,6 +92,10 @@ class OpenAICompatibleClient:
         adapter_models: Mapping[str, str] | None = None,
         seed: int | None = 0,
         transport: Transport = _http_transport,
+        retry: RetryPolicy | None = None,
+        rate_limiter: RateLimiter | None = None,
+        breaker: CircuitBreaker | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         u = urlparse(base_url)
         if u.scheme not in ("http", "https") or not u.hostname:
@@ -110,6 +118,11 @@ class OpenAICompatibleClient:
         self.price = usd_per_1k_tokens
         self.seed = seed
         self.transport = transport
+        self.retry = retry or RetryPolicy(max_retries=0)
+        self.rate_limiter = rate_limiter
+        self.breaker = breaker
+        self._sleep = sleep
+        self.retries_used = 0
 
     @property
     def variant_id(self) -> str:
@@ -142,8 +155,13 @@ class OpenAICompatibleClient:
                 )
             headers["Authorization"] = f"Bearer {key}"
         start = time.monotonic()
+        if self.breaker is not None and not self.breaker.allow():
+            return Prediction(
+                "", 0.0, (), "", 0.0, 0, 0.0, error="CircuitOpen: endpoint circuit breaker is open"
+            )
+        body = json.dumps(payload).encode("utf-8")
         try:
-            data = self.transport(self.url, json.dumps(payload).encode("utf-8"), headers, self.timeout_s)
+            data = self._call(body, headers)
             content = str(data["choices"][0]["message"]["content"])
             tokens = int(data.get("usage", {}).get("total_tokens", 0))
         except (
@@ -156,16 +174,42 @@ class OpenAICompatibleClient:
             TypeError,
         ) as exc:
             latency = (time.monotonic() - start) * 1000.0
+            if self.breaker is not None:
+                self.breaker.record_failure()
             return Prediction("", 0.0, (), "", latency, 0, 0.0, error=f"{type(exc).__name__}: {exc}")
+        if self.breaker is not None:
+            self.breaker.record_success()
         latency = (time.monotonic() - start) * 1000.0
         label, conf = parse_label(content, self.spec.labels) if self.spec.labels else (content, 1.0)
         return Prediction(label, conf, (), content, latency, tokens, self.price * tokens / 1000.0)
 
+    def _call(self, body: bytes, headers: dict[str, str]) -> dict[str, Any]:
+        """One logical request: rate-limited, with bounded retries on transient failures."""
+        attempt = 0
+        while True:
+            if self.rate_limiter is not None:
+                self.rate_limiter.acquire()
+            try:
+                return self.transport(self.url, body, headers, self.timeout_s)
+            except Exception as exc:
+                if attempt >= self.retry.max_retries or not self.retry.retryable(exc):
+                    raise
+                self._sleep(self.retry.delay(attempt, retry_after_seconds(exc)))
+                attempt += 1
+                self.retries_used += 1
 
-def openai_compatible_factory(**kwargs: Any) -> Callable[[VariantSpec], ModelClient]:
-    """``Engine(model_factory=openai_compatible_factory(base_url=..., model=...))``."""
+
+def openai_compatible_factory(
+    *, rate_limit_rps: float | None = None, breaker: CircuitBreaker | None = None, **kwargs: Any
+) -> Callable[[VariantSpec], ModelClient]:
+    """``Engine(model_factory=openai_compatible_factory(base_url=..., model=...))``.
+
+    The rate limiter and circuit breaker are shared by every client the factory creates,
+    because they protect the *endpoint*, not one variant.
+    """
+    limiter = RateLimiter(rate_limit_rps) if rate_limit_rps else None
 
     def make(spec: VariantSpec) -> ModelClient:
-        return OpenAICompatibleClient(spec, **kwargs)
+        return OpenAICompatibleClient(spec, rate_limiter=limiter, breaker=breaker, **kwargs)
 
     return make

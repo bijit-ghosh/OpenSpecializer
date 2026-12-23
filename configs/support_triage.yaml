@@ -99,3 +99,6 @@ routing:
 monitor:
   max_accuracy_drop: 0.08
   max_psi: 0.25
+  # Staged rollout: the window is served at 5% -> 25% -> 50% candidate traffic; the ramp halts
+  # (and the run rolls back) at the first step with significant drift. ramp[0] == canary_weight.
+  ramp: [0.05, 0.25, 0.5]

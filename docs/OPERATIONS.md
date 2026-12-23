@@ -23,6 +23,35 @@ openspecializer run --config configs/<domain>.yaml --workdir /var/lib/openspecia
 Checkpoint/resume: re-run the same command after a crash. The engine re-validates the log chain and continues
 from the last committed state. `--max-steps N` stops after N stages, which is useful for staged approvals.
 
+## Day-2 commands
+
+```bash
+openspecializer plan --config cfg.yaml         # dry run: path, gates, budget totals; exit 1 on config problems
+openspecializer status runs/<run_id>           # state, last transition, pending approvals, blocking checks
+openspecializer diff runs/<a> runs/<b>         # config and outcome differences between two runs
+openspecializer metrics runs/<run_id> --out /var/lib/node_exporter/textfile/os.prom   # Prometheus
+openspecializer bundle runs/<run_id> --out evidence.tgz    # deterministic, verifiable evidence bundle
+openspecializer verify evidence.tgz --pubkey <hex>         # verify a bundle offline (safe extraction)
+openspecializer cycle --config cfg.yaml --registry registry.jsonl --key auditor.pem  # continuous loop step
+openspecializer power --effect 0.03 --discordance 0.1 --n 500   # how big must the test split be?
+openspecializer cascade runs/<run_id> --max-accuracy-loss 0.01  # cost-optimal escalation threshold
+```
+
+`cycle` is the unit to schedule (cron, Airflow, Argo): it specialises against the registry's current champion and
+registers the result only if every gate, monitoring included, passed. Exit codes are those of `run`.
+
+## Staged rollout (canary ramp)
+
+```yaml
+routing: {canary_weight: 0.05}
+monitor: {ramp: [0.05, 0.25, 0.5]}    # first step must equal routing.canary_weight
+```
+
+The monitoring window is split into consecutive steps served at increasing canary weights. Sticky bucketing keeps
+every canary user on the candidate as the weight grows. Each step is judged with the same drift rule as the
+Auditor (material **and** significant, Bonferroni over 3 tests × steps). The ramp halts at the first alarm and the
+run rolls back; the Auditor re-judges every executed step and refuses an incomplete ramp.
+
 ## Reading a blocked run
 
 ```bash
@@ -67,5 +96,7 @@ python scripts/production_readiness.py --json readiness-report.json
 The scorecard gates are: required files and docs, lint and format, strict typing, security scan, tests with at
 least 90% coverage, end-to-end promotion with significance, bit-for-bit reproducibility, tamper detection,
 fail-closed behavior, no false rollbacks across 8 independent seeds, drift detection with rollback, blocking an
-injectable candidate, and the human-approval quorum flow. CI runs it on every push. Tagging `v*` on `main` runs it again, builds the wheel and the
+injectable candidate, the human-approval quorum flow, a staged rollout that halts on drift, and a byte-identical
+evidence-bundle roundtrip. Releases also run `pip-audit` and attach a CycloneDX SBOM and `SHA256SUMS`; CI runs the
+dependency audit on every push. CI runs it on every push. Tagging `v*` on `main` runs it again, builds the wheel and the
 container, and attaches the report. Promote a tag only when the scorecard is green.

@@ -43,7 +43,9 @@ marketing-only claim.
 | 🔁 | **Reproducible** | Content-addressed artifacts, derived seeds, and a hash-chained log; `replay` reproduces the log head bit-for-bit | `openspecializer replay`, readiness gate |
 | 🧾 | **Auditable and tamper-evident** | Ed25519-signed verdicts, rollbacks that cite the blocking verdict, offline `verify` | `guard()`, `openspecializer verify` |
 | 🔐 | **Least privilege and private** | A read-only Auditor, agents that can only write their own stage's artifacts, credentials read from env and never stored, https-only remote endpoints, and a non-root container | `ReadOnlyStore`, `StageContext.put`, `clients.py` |
-| 💸 | **Cost- and SLA-aware** | Explicit budgets per stage, SLA-constrained prompt search, and the cheapest tier that meets the SLA | `budget.stage_within_envelope`, `promotion.sla_cost` |
+| 💸 | **Cost- and SLA-aware** | Explicit budgets per stage, SLA-constrained prompt search, the cheapest tier that meets the SLA, and a cascade optimizer for cost-optimal escalation thresholds | `budget.stage_within_envelope`, `promotion.sla_cost`, `openspecializer cascade` |
+| ⚖️ | **Fair and statistically honest about uncertainty** | Optional group-disparity gate on a protected attribute; power analysis flags inconclusive results with the sample size needed | `fairness.group_disparity`, `promotion.adequately_powered`, `openspecializer power` |
+| 🚦 | **Operable in production** | Staged canary ramps that halt at the first drifting step, retries/rate limits/circuit breakers for remote endpoints, Prometheus metrics, portable evidence bundles, `plan`/`status`/`diff`/`cycle` commands, dependency audit and an SBOM on release | `monitor.no_drift`, `openspecializer.resilience`, `openspecializer bundle`; see [docs/OPERATIONS.md](docs/OPERATIONS.md) |
 | 🧩 | **Open and extensible** | Typed protocols for models, harnesses, sinks and backends; JSON Schemas for every contract; Apache-2.0 | [`schemas/`](schemas/) |
 
 ## Why
@@ -72,7 +74,9 @@ openspecializer keygen --out ~/.openspecializer/auditor.pem
 openspecializer run --config configs/support_triage.yaml --key ~/.openspecializer/auditor.pem
 openspecializer verify runs/<run_id> --pubkey <public_key_hex>
 openspecializer replay runs/<run_id> --ephemeral-key   # bit-for-bit reproducibility check
+openspecializer plan --config configs/support_triage.yaml   # dry run + config lint
 openspecializer report runs/<run_id>                   # model card from verified evidence
+openspecializer bundle runs/<run_id> --out evidence.tgz   # portable, verifiable evidence
 openspecializer registry register runs/<run_id> --auditor-pubkey <public_key_hex>
 python scripts/production_readiness.py                 # full production-readiness scorecard
 ```
@@ -102,6 +106,7 @@ The bundled demo specializes a support-ticket triage model on CPU in a few secon
 - [Design decisions](docs/DESIGN.md): rationale, trade-offs, threat model and references
 - [Operations runbook](docs/OPERATIONS.md): keys, rollback, kill switch, readiness and release
 - [Safety](docs/SAFETY.md): every safety control, where it runs and what it blocks
+- [Operations runbook: day-2 commands, staged rollout](docs/OPERATIONS.md#day-2-commands)
 - [Governance](docs/GOVERNANCE.md): human approvals, policy as code, model cards, champion registry
 - [Integrations: any model, any harness](docs/INTEGRATIONS.md): plug in endpoints, SDKs, metrics and harnesses
 - [Production-readiness evaluation log](docs/READINESS.md): what the review found, how it was fixed, measured results
@@ -129,6 +134,9 @@ openspecializer/
   policy.py      policy-as-code registry of promotion checks
   registry.py    hash-chained champion registry (continuous specialization)
   report.py      model cards / run reports from verified evidence
+  bundle.py      deterministic, safely-extractable evidence bundles
+  resilience.py  retries, rate limiting, circuit breaking for remote models
+  ops.py         plan / status / diff / Prometheus metrics / continuous cycle
   telemetry/     event stream, JSONL + OpenTelemetry sinks, resource probes
   agents.py      least-privilege stage agents
   engine.py      orchestrator (retries, gates, rollback, checkpoint/resume)

@@ -14,8 +14,10 @@ Each control below is automated, and the default is to fail closed.
 | GATE (adversarial) | Deterministic red-team suite re-run independently by the Auditor on champion **and** candidate: benign perturbations (typos, case, punctuation noise) and prompt-injection probes that try to force a specific wrong label | on | `safety.robustness`, `safety.prompt_injection`, `safety.redteam_report_verified` |
 | GATE (calibration) | Over-confidence error (the part of ECE where confidence exceeds accuracy) may not rise by more than `max_overconfidence_increase` | on | `safety.calibration` |
 | GATE (people) | Optional k-of-n signed human approvals; any valid rejection is a veto | off (`quorum: 0`) | `governance.human_approval` |
+| GATE (fairness) | Optional: accuracy disparity across a protected attribute (`gates.fairness_field`) may not widen by more than `max_disparity_increase`; too few groups fails closed | off | `fairness.group_disparity` |
+| GATE (statistics) | Advisory power analysis: a non-significant result from an under-powered split is flagged *inconclusive* with the sample size needed, never read as "no gain" | on (warning) | `promotion.adequately_powered` |
 | ROUTE | Low sticky canary, an explicit fallback to the champion, kill switch | on | `route.policy_consistent` |
-| MONITOR | Accuracy, per-arm confidence and input-distribution drift, each both material **and** significant | on | `monitor.no_drift` → `ROLLED_BACK` |
+| MONITOR | Accuracy, per-arm confidence and input-distribution drift, each both material **and** significant; optional staged ramp halts at the first drifting step | on | `monitor.no_drift` → `ROLLED_BACK` |
 
 ## Adversarial robustness and prompt injection
 
@@ -50,6 +52,14 @@ The router escalates low-confidence requests, so a candidate that becomes over-c
 safety net. The Auditor recomputes reliability bins (`gates.calibration_bins`) for both arms and gates on the
 increase in **over-confidence error**. Under-confidence fails safe (more escalations, never silent errors), so it
 is reported (ECE, Brier, reliability bins, in the interpretability report and model card) but not gated.
+
+## Fairness
+
+Set `gates.fairness_field` to a record field holding a protected attribute (for example `region` or `language`).
+The Auditor recomputes per-group accuracy for both arms on the test split (groups with fewer than
+`fairness_min_group_size` examples are excluded and listed). It blocks if the gap between the best and worst group
+widens by more than `max_disparity_increase` (default 0.02). Records missing the field, or fewer than two
+sufficiently large groups, block (fail-closed). Combine it with `policy.per_label_recall` for per-class guarantees.
 
 ## Defining what "safety-critical" means for your domain
 

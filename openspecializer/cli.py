@@ -168,9 +168,112 @@ def cmd_verify(args: argparse.Namespace) -> int:
     from openspecializer.verify import dump, verify_run_dir
 
     vk = VerifyingKey.from_bytes(bytes.fromhex(args.pubkey)) if args.pubkey else None
-    rep = verify_run_dir(args.run_dir, vk)
+    target = Path(args.run_dir)
+    if target.is_file():  # an evidence bundle
+        import tempfile
+
+        from openspecializer.bundle import import_bundle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep = verify_run_dir(import_bundle(target, tmp), vk)
+    else:
+        rep = verify_run_dir(target, vk)
     print(dump(rep))
     return 0 if rep.ok else 3
+
+
+def _emit(obj: object) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    from openspecializer.ops import plan_summary
+
+    summary = plan_summary(load_config(args.config))
+    _emit(summary)
+    return 1 if summary["problems"] else 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    from openspecializer.ops import run_status
+
+    _emit(run_status(args.run_dir))
+    return 0
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    from openspecializer.ops import diff_runs
+
+    _emit(diff_runs(args.run_a, args.run_b))
+    return 0
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    from openspecializer.ops import prometheus_metrics
+
+    text = prometheus_metrics(args.run_dir)
+    if args.out:
+        Path(args.out).write_text(text)
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def cmd_cycle(args: argparse.Namespace) -> int:
+    from openspecializer.ops import cycle
+
+    out = cycle(load_config(args.config), args.workdir, args.registry, _key(args), base_dir=args.base_dir)
+    _emit(out)
+    if out["awaiting_approval"]:
+        return 5
+    return {"COMPLETED": 0, "ROLLED_BACK": 2, "FAILED": 3}.get(out["final_state"], 0)
+
+
+def cmd_bundle(args: argparse.Namespace) -> int:
+    from openspecializer.bundle import export_bundle
+
+    digest = export_bundle(args.run_dir, args.out)
+    _emit({"bundle": args.out, "sha256": digest})
+    return 0
+
+
+def cmd_power(args: argparse.Namespace) -> int:
+    from openspecializer.evaluation.power import mcnemar_power, mcnemar_sample_size, minimum_detectable_effect
+
+    out: dict[str, object] = {
+        "required_n": mcnemar_sample_size(args.effect, args.discordance, args.alpha, args.power)
+    }
+    if args.n:
+        out["power_at_n"] = mcnemar_power(args.n, args.effect, args.discordance, args.alpha)
+        out["minimum_detectable_effect_at_n"] = minimum_detectable_effect(
+            args.n, args.discordance, args.alpha, args.power
+        )
+    _emit(out)
+    return 0
+
+
+def cmd_cascade(args: argparse.Namespace) -> int:
+    from openspecializer.core.artifacts import ArtifactStore
+    from openspecializer.ops import _load
+    from openspecializer.report import _all_bindings
+    from openspecializer.routing.cascade import optimize_cascade
+
+    d = Path(args.run_dir)
+    _, sm = _load(d)
+    b = _all_bindings(sm)
+    store = ArtifactStore(d / "artifacts")
+    evals = {"champion": store.load(b["eval:baseline"]), "candidate": store.load(b["eval:candidate"])}
+    cheap, strong = evals[args.cheap], evals["champion" if args.cheap == "candidate" else "candidate"]
+    plan = optimize_cascade(
+        cheap["confidences"],
+        cheap["correct"],
+        strong["correct"],
+        cheap_cost=cheap["cost_usd"]["mean"],
+        strong_cost=strong["cost_usd"]["mean"],
+        max_accuracy_loss=args.max_accuracy_loss,
+    )
+    _emit({"cheap": args.cheap, "note": "in-sample (test split); refit on held-out data", **plan.to_dict()})
+    return 0
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
@@ -216,8 +319,8 @@ def build_parser() -> argparse.ArgumentParser:
     keyopts(r)
     r.set_defaults(fn=cmd_run)
 
-    v = sub.add_parser("verify", help="verify a run directory's log, verdicts and artifacts")
-    v.add_argument("run_dir")
+    v = sub.add_parser("verify", help="verify a run directory (or evidence bundle): log, verdicts, artifacts")
+    v.add_argument("run_dir", help="run directory or .tar.gz evidence bundle")
     v.add_argument("--pubkey", help="trusted auditor public key (hex); default: key stored in run dir")
     v.set_defaults(fn=cmd_verify)
 
@@ -248,6 +351,50 @@ def build_parser() -> argparse.ArgumentParser:
     keyopts(rg)
     rg.set_defaults(fn=cmd_registry)
 
+    pl = sub.add_parser("plan", help="dry run: lint a config and show path, gates and budget totals")
+    pl.add_argument("--config", required=True)
+    pl.set_defaults(fn=cmd_plan)
+
+    st = sub.add_parser("status", help="current state of a run (incl. pending approvals)")
+    st.add_argument("run_dir")
+    st.set_defaults(fn=cmd_status)
+
+    df = sub.add_parser("diff", help="config and outcome differences between two runs")
+    df.add_argument("run_a")
+    df.add_argument("run_b")
+    df.set_defaults(fn=cmd_diff)
+
+    mt = sub.add_parser("metrics", help="Prometheus text exposition for a run")
+    mt.add_argument("run_dir")
+    mt.add_argument("--out", help="write to file (e.g. a node-exporter textfile collector)")
+    mt.set_defaults(fn=cmd_metrics)
+
+    cy = sub.add_parser("cycle", help="one continuous-specialization cycle against a registry")
+    cy.add_argument("--config", required=True)
+    cy.add_argument("--registry", required=True)
+    cy.add_argument("--workdir", default="runs")
+    keyopts(cy)
+    cy.set_defaults(fn=cmd_cycle)
+
+    bu = sub.add_parser("bundle", help="export a deterministic, verifiable evidence bundle (.tar.gz)")
+    bu.add_argument("run_dir")
+    bu.add_argument("--out", required=True)
+    bu.set_defaults(fn=cmd_bundle)
+
+    pw = sub.add_parser("power", help="sample size / power for a paired (McNemar) comparison")
+    pw.add_argument("--effect", type=float, required=True, help="minimum accuracy gain to detect")
+    pw.add_argument("--discordance", type=float, default=0.1, help="expected share of discordant pairs")
+    pw.add_argument("--alpha", type=float, default=0.05)
+    pw.add_argument("--power", type=float, default=0.8)
+    pw.add_argument("--n", type=int, help="also report power and minimum detectable effect at this n")
+    pw.set_defaults(fn=cmd_power)
+
+    cs = sub.add_parser("cascade", help="cost-optimal confidence-escalation threshold for a run")
+    cs.add_argument("run_dir")
+    cs.add_argument("--cheap", choices=("candidate", "champion"), default="candidate")
+    cs.add_argument("--max-accuracy-loss", type=float, default=0.01)
+    cs.set_defaults(fn=cmd_cascade)
+
     rd = sub.add_parser("readiness", help="production-readiness scorecard")
     rd.add_argument("--json", action="store_true")
     rd.set_defaults(fn=cmd_readiness)
@@ -261,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
     except OpenSpecializerError as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
+    except BrokenPipeError:  # e.g. `openspecializer plan ... | head`
+        sys.stderr.close()
+        return 0
     return rc
 
 

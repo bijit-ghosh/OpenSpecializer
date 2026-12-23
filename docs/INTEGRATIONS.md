@@ -29,6 +29,28 @@ Engine(cfg, "runs", auditor_key=key, model_factory=factory).run()
   Otherwise construction fails: the base model is never served in the adapter's place.
 * Plain `http` is refused except on loopback.
 
+#### Resilience for production endpoints
+
+```python
+from openspecializer.resilience import CircuitBreaker, RetryPolicy
+from openspecializer.harness import ScoredHarness
+
+factory = openai_compatible_factory(
+    base_url="https://llm.internal.example/v1",
+    model="my-base-model",
+    retry=RetryPolicy(max_retries=3, backoff_s=0.5, max_backoff_s=8),  # 408/409/425/429/5xx, timeouts
+    rate_limit_rps=20,  # shared by every client the factory builds (protects the endpoint)
+    breaker=CircuitBreaker(failure_threshold=5, cooldown_s=30),
+)
+harness = ScoredHarness(workers=8)  # concurrent, order-preserving calls; identical results
+```
+
+* Retries use exponential backoff without jitter (so schedules are reproducible) and honour `Retry-After`. Only
+  transient failures are retried; a 400 or a malformed response is returned at once.
+* Reported latency includes the retries, so the SLA gates see what users would see.
+* An open circuit returns *error predictions* immediately. Errors are data: they count against shadow error-rate
+  gates and trigger router fallbacks. Nothing is dropped silently.
+
 ### Any Python callable or SDK
 
 ```python

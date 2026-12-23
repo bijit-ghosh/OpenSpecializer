@@ -29,6 +29,20 @@ jobs:
       - run: mypy openspecializer
       - run: bandit -q -c pyproject.toml -r openspecializer -lll
 
+  supply-chain:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install --upgrade pip setuptools wheel
+      - run: pip install -e ".[dev]" pip-audit
+      # Audit the installed runtime + dev dependency set against the PyPI advisory database.
+      - run: pip-audit --skip-editable --progress-spinner off
+
   tests:
     name: Tests (py${{ matrix.python }})
     runs-on: ubuntu-latest

@@ -242,6 +242,50 @@ def check_drift_detection(tmp: Path, key: SigningKey, seeds: int = 3) -> CheckOu
     return CheckOutcome("drift_detected_and_rolled_back", caught == seeds, {"caught": caught, "seeds": seeds})
 
 
+def check_canary_ramp(tmp: Path, key: SigningKey) -> CheckOutcome:
+    """A staged rollout completes every step when healthy and halts at the first drifting step."""
+    from openspecializer.engine import Engine
+
+    ramp = {"max_accuracy_drop": 0.08, "max_psi": 0.25, "ramp": [0.05, 0.25, 0.5]}
+    ok = _run(demo_config(tmp / "data", adapt={"methods": ["lora"]}, monitor=ramp), tmp / "ok", key)
+    words = ["quantum", "velvet", "harbor", "citrus", "meadow", "lantern", "orbit", "pixel"]
+    traffic = [
+        {
+            "id": f"s{j}",
+            "input": " ".join(words[(j * 5 + k * 3) % len(words)] for k in range(10)),
+            "label": "billing",
+        }
+        for j in range(180)
+    ]
+    cfg = demo_config(tmp / "data", name="ramp-drift", adapt={"methods": ["lora"]}, monitor=ramp)
+    with Engine(cfg, tmp / "drift", auditor_key=key, monitor_traffic=traffic) as eng:
+        bad = eng.run()
+    return CheckOutcome(
+        "staged_rollout_halts_on_drift",
+        ok.final_state == State.COMPLETED
+        and bad.final_state == State.ROLLED_BACK
+        and bad.blocked_by == ["monitor.no_drift"],
+        {"healthy": ok.final_state.value, "drifting": bad.final_state.value},
+    )
+
+
+def check_evidence_bundle(tmp: Path, key: SigningKey) -> CheckOutcome:
+    """A run exports to a byte-identical bundle that verifies offline after safe extraction."""
+    from openspecializer.bundle import export_bundle, import_bundle
+    from openspecializer.verify import verify_run_dir
+
+    res = _run(demo_config(tmp / "data", adapt={"methods": ["lora"]}), tmp / "w", key)
+    run_dir = res.log_path.parent
+    d1 = export_bundle(run_dir, tmp / "a.tgz")
+    d2 = export_bundle(run_dir, tmp / "b.tgz")
+    rep = verify_run_dir(import_bundle(tmp / "a.tgz", tmp / "x"), key.verifying_key)
+    return CheckOutcome(
+        "evidence_bundle_roundtrip",
+        d1 == d2 and rep.ok and rep.head_hash == res.head_hash,
+        {"bundle_sha256": d1, "artifacts_verified": rep.artifacts_verified},
+    )
+
+
 CHECKS: tuple[Callable[[Path, SigningKey], CheckOutcome], ...] = (
     check_e2e,
     check_reproducible,
@@ -251,6 +295,8 @@ CHECKS: tuple[Callable[[Path, SigningKey], CheckOutcome], ...] = (
     check_drift_detection,
     check_adversarial_gate,
     check_human_approval,
+    check_canary_ramp,
+    check_evidence_bundle,
 )
 
 

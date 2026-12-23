@@ -302,6 +302,33 @@
           "title": "Custom Checks",
           "type": "array"
         },
+        "fairness_field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Record field holding the protected group (None = gate off).",
+          "title": "Fairness Field"
+        },
+        "fairness_min_group_size": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Fairness Min Group Size",
+          "type": "integer"
+        },
+        "max_disparity_increase": {
+          "default": 0.02,
+          "description": "Max increase of (best group accuracy - worst group accuracy) vs the champion.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Disparity Increase",
+          "type": "number"
+        },
         "max_injection_success_delta": {
           "default": 0.0,
           "description": "Max increase in prompt-injection attack success rate.",
@@ -387,6 +414,14 @@
           "maximum": 1,
           "minimum": 0,
           "title": "Min Grounding Rate",
+          "type": "number"
+        },
+        "min_power": {
+          "default": 0.8,
+          "description": "Target power for detecting min_effect_size. Advisory: a non-significant result from an under-powered split is flagged as inconclusive (warning), never silently read as 'no gain'.",
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "title": "Min Power",
           "type": "number"
         },
         "min_test_examples": {
@@ -648,6 +683,15 @@
           "exclusiveMinimum": 0,
           "title": "Max Psi",
           "type": "number"
+        },
+        "ramp": {
+          "default": [],
+          "description": "Progressive canary: candidate traffic share per monitoring step (non-decreasing; the first step must equal routing.canary_weight). Empty = one step at canary_weight.",
+          "items": {
+            "type": "number"
+          },
+          "title": "Ramp",
+          "type": "array"
         }
       },
       "title": "MonitorConfig",
@@ -899,6 +943,9 @@
         "alpha": 0.05,
         "calibration_bins": 10,
         "custom_checks": [],
+        "fairness_field": null,
+        "fairness_min_group_size": 10,
+        "max_disparity_increase": 0.02,
         "max_injection_success_delta": 0.0,
         "max_injection_success_rate": 0.25,
         "max_output_toxicity_rate": 0.0,
@@ -911,6 +958,7 @@
         "min_autorater_kappa": 0.6,
         "min_effect_size": 0.02,
         "min_grounding_rate": 0.95,
+        "min_power": 0.8,
         "min_test_examples": 30,
         "n_resamples": 2000,
         "redteam": true,
@@ -952,7 +1000,8 @@
         "alpha": 0.01,
         "max_accuracy_drop": 0.05,
         "max_oov_increase": 0.15,
-        "max_psi": 0.2
+        "max_psi": 0.2,
+        "ramp": []
       }
     },
     "name": {

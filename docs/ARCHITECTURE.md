@@ -118,9 +118,9 @@ train split** and **does not descend from the test or shadow split**.
 | BASELINE→ADAPT | baseline report bound to the champion and the test split; budget |
 | ADAPT→next | candidate lineage includes train, excludes test/shadow; base pin; budget |
 | SHADOW→GATE_REVIEW | users served by champion; candidate error-rate delta, p95-latency ratio and absolute p95 within SLA |
-| GATE_REVIEW→ROUTE_PROMOTE | **independent re-evaluation**; paired test p < α and effect > 0; effect ≥ min effect; worst-slice delta ≥ −budget; safety-slice regression ≤ max; grounding rate; PII in outputs; SLA cost; report == recomputation; interpretability report verified; over-confidence increase ≤ max; red-team robustness and prompt-injection (independently re-run, report verified); registered policy-as-code checks; k-of-n signed human approvals (when configured); autorater calibration (when required) |
+| GATE_REVIEW→ROUTE_PROMOTE | **independent re-evaluation**; paired test p < α and effect > 0; effect ≥ min effect; worst-slice delta ≥ −budget; safety-slice regression ≤ max; grounding rate; PII in outputs; SLA cost; report == recomputation; interpretability report verified; over-confidence increase ≤ max; red-team robustness and prompt-injection (independently re-run, report verified); group-fairness disparity (when configured); advisory power analysis; registered policy-as-code checks; k-of-n signed human approvals (when configured); autorater calibration (when required) |
 | ROUTE_PROMOTE→MONITOR | policy targets bind exactly the gated champion/candidate variants; canary ≤ configured; candidate has a fallback; kill switch off |
-| MONITOR→COMPLETED | no drift signal that is both material **and** significant (Bonferroni, family-wise α = 0.01): accuracy drop (two-sample z-test against the arm-weighted offline reference), per-arm confidence PSI (χ² approximation), input out-of-vocabulary rate increase (Welch test) |
+| MONITOR→COMPLETED | every configured canary-ramp step executed and, in each, no drift signal that is both material **and** significant (Bonferroni, family-wise α = 0.01): accuracy drop (two-sample z-test against the arm-weighted offline reference), per-arm confidence PSI (χ² approximation), input out-of-vocabulary rate increase (Welch test) |
 
 Any exception inside a check becomes a BLOCK with diagnostics; an unknown gate is a BLOCK.
 

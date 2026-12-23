@@ -7,6 +7,7 @@ never silently ignored.
 from __future__ import annotations
 
 from enum import StrEnum
+from itertools import pairwise
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -194,6 +195,25 @@ class GatePolicy(Frozen):
         description="Max increase in over-confidence error (the ECE share where confidence > accuracy).",
     )
     calibration_bins: int = Field(default=10, ge=2, le=50)
+    # --- statistical power ------------------------------------------------------------------
+    min_power: float = Field(
+        default=0.8,
+        gt=0,
+        lt=1,
+        description="Target power for detecting min_effect_size. Advisory: a non-significant result from "
+        "an under-powered split is flagged as inconclusive (warning), never silently read as 'no gain'.",
+    )
+    # --- fairness ---------------------------------------------------------------------------
+    fairness_field: str | None = Field(
+        default=None, description="Record field holding the protected group (None = gate off)."
+    )
+    max_disparity_increase: float = Field(
+        default=0.02,
+        ge=0,
+        le=1,
+        description="Max increase of (best group accuracy - worst group accuracy) vs the champion.",
+    )
+    fairness_min_group_size: int = Field(default=10, ge=1)
     # --- policy as code ---------------------------------------------------------------------
     custom_checks: tuple[str, ...] = Field(
         default=(),
@@ -236,6 +256,22 @@ class MonitorConfig(Frozen):
     alpha: float = Field(
         default=0.01, gt=0, lt=0.5, description="Family-wise significance level for drift alarms."
     )
+    ramp: tuple[float, ...] = Field(
+        default=(),
+        description="Progressive canary: candidate traffic share per monitoring step (non-decreasing; "
+        "the first step must equal routing.canary_weight). Empty = one step at canary_weight.",
+    )
+
+    @field_validator("ramp")
+    @classmethod
+    def _ramp_monotone(cls, v: tuple[float, ...]) -> tuple[float, ...]:
+        if any(not 0 < w <= 1 for w in v):
+            raise ValueError("ramp weights must lie in (0, 1]")
+        if any(b < a for a, b in pairwise(v)):
+            raise ValueError("ramp weights must be non-decreasing")
+        if len(v) > 10:
+            raise ValueError("at most 10 ramp steps")
+        return v
 
 
 class RunConfig(Frozen):
@@ -265,6 +301,8 @@ class RunConfig(Frozen):
         missing = [s.value for s in State if s not in TERMINAL_STATES and s not in self.budgets]
         if missing:
             raise ValueError(f"explicit budgets required for every stage; missing: {missing}")
+        if self.monitor.ramp and abs(self.monitor.ramp[0] - self.routing.canary_weight) > 1e-12:
+            raise ValueError("monitor.ramp[0] must equal routing.canary_weight (the audited policy)")
         return self
 
     @property

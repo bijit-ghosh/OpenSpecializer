@@ -451,7 +451,13 @@ MIN_ARM_SAMPLES = 20
 
 
 class MonitorAgent:
-    """Replays a live-traffic window through the promoted router and computes drift signals."""
+    """Replays a live-traffic window through the promoted router and computes drift signals.
+
+    With ``monitor.ramp`` the window is split into consecutive steps served at increasing
+    canary weights (sticky bucketing keeps every canary user on the candidate as the weight
+    grows). Each step is checked with the shared drift rule; the ramp halts at the first alarm,
+    and the Auditor re-judges every executed step.
+    """
 
     name: ClassVar[str] = "monitor"
 
@@ -459,14 +465,52 @@ class MonitorAgent:
         self.traffic = traffic
 
     def run(self, ctx: StageContext) -> None:
+        from openspecializer.evaluation.drift import drift_alarms
+
         cfg = ctx.config
         policy = RoutingPolicy.model_validate(ctx.load("routing:policy"))
         clients = {
             "champion": ctx.model_factory(ctx.variant("variant:champion")),
             "candidate": ctx.model_factory(ctx.variant("variant:candidate")),
         }
-        router = Router(policy, clients)
         traffic = self.traffic if self.traffic is not None else ctx.load("split:shadow")
+        ramp = cfg.monitor.ramp or (policy.canary_weight,)
+        k = len(ramp)
+        bounds = [round(i * len(traffic) / k) for i in range(k + 1)]
+        steps: list[dict[str, Any]] = []
+        halted_at: int | None = None
+        for i, weight in enumerate(ramp):
+            router = Router(policy.model_copy(update={"canary_weight": weight}), clients)
+            window = self._window(ctx, router, traffic[bounds[i] : bounds[i + 1]])
+            window["canary_weight"] = weight
+            steps.append(window)
+            ctx.telemetry.emit(
+                EventKind.DRIFT,
+                f"monitor_window[{i}]",
+                state=ctx.state,
+                metrics={
+                    "canary_weight": weight,
+                    "accuracy_drop": window["accuracy_drop"],
+                    "accuracy_drop_p_value": window["accuracy_drop_p_value"],
+                    "psi": window["confidence_psi"],
+                    "oov_rate_increase": window["oov_rate_increase"],
+                },
+                attributes={"arms": str(window["arms"])},
+            )
+            if any(drift_alarms(window, cfg.monitor, n_windows=k).values()):
+                halted_at = i
+                break
+        report: dict[str, Any] = {
+            **steps[-1],
+            "ramp": list(ramp),
+            "steps": steps,
+            "halted_at": halted_at,
+            "final_canary_weight": steps[-1]["canary_weight"] if halted_at is None else 0.0,
+        }
+        ctx.put("monitor:report", ArtifactKind.MONITOR_REPORT, report, parents=(ctx.aid("routing:policy"),))
+
+    def _window(self, ctx: StageContext, router: Router, traffic: list[dict[str, Any]]) -> dict[str, Any]:
+        cfg = ctx.config
         served_ok: list[float] = []
         confs: dict[str, list[float]] = {"champion": [], "candidate": []}
         arms = {"champion": 0, "candidate": 0, "killed": 0}
@@ -521,7 +565,7 @@ class MonitorAgent:
         else:
             oov_delta, oov_p = 0.0, 1.0
         accuracy_drop = max(0.0, expected - observed)
-        report: dict[str, Any] = {
+        return {
             "window": len(traffic),
             "oov_rate_increase": oov_delta,
             "oov_rate_p_value": oov_p,
@@ -534,16 +578,3 @@ class MonitorAgent:
             "confidence_psi_p_value": psi_p,
             "per_arm_confidence_drift": per_arm,
         }
-        ctx.put("monitor:report", ArtifactKind.MONITOR_REPORT, report, parents=(ctx.aid("routing:policy"),))
-        ctx.telemetry.emit(
-            EventKind.DRIFT,
-            "monitor_window",
-            state=ctx.state,
-            metrics={
-                "accuracy_drop": accuracy_drop,
-                "accuracy_drop_p_value": drop_p,
-                "psi": psi,
-                "oov_rate_increase": oov_delta,
-            },
-            attributes={"arms": str(arms)},
-        )

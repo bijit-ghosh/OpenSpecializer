@@ -392,6 +392,8 @@ def promotion_checks(c: _Ctx) -> list[CheckResult]:
     )
     checks.append(_chk_interpretability(c, r))
     checks.append(_chk_calibration(c, r))
+    checks.append(_chk_power(c, r, res.p_value < g.alpha and res.effect > 0))
+    checks.append(_chk_fairness(c, r))
     checks.extend(_chk_redteam(c))
     checks.extend(_chk_custom(c, r))
     checks.append(chk_human_approval(c))
@@ -452,6 +454,74 @@ def _chk_calibration(c: _Ctx, r: _Recomputed) -> CheckResult:
         candidate_ece=cand.ece,
         champion_ece=champ.ece,
         t_max_overconfidence_increase=g.max_overconfidence_increase,
+    )
+
+
+def _chk_power(c: _Ctx, r: _Recomputed, significant: bool) -> CheckResult:
+    """Advisory: distinguish 'no real gain' from 'too little data to tell'.
+
+    Power is moot once the effect is significant. For a non-significant result, the check
+    warns when the split could not reliably have detected ``min_effect_size`` (inconclusive),
+    and reports the minimum detectable effect and the sample size that would be needed.
+    """
+    from openspecializer.evaluation.power import power_report
+
+    g = c.cfg.gates
+    pr = power_report(
+        list(r.champ.correct),
+        list(r.cand.correct),
+        effect=g.min_effect_size,
+        alpha=g.alpha,
+        target_power=g.min_power,
+    )
+    obs = {
+        "power": pr.power,
+        "n": pr.n,
+        "required_n": pr.required_n,
+        "discordance": pr.discordance,
+        "minimum_detectable_effect": pr.minimum_detectable_effect,
+        "t_min_power": g.min_power,
+    }
+    if significant:
+        return _ok(
+            "promotion.adequately_powered", True, "effect significant; power moot", Severity.INFO, **obs
+        )
+    return _ok(
+        "promotion.adequately_powered",
+        pr.adequate,
+        ""
+        if pr.adequate
+        else f"inconclusive: n={pr.n}, ~{pr.required_n} needed to detect the minimum effect",
+        Severity.WARNING,
+        **obs,
+    )
+
+
+def _chk_fairness(c: _Ctx, r: _Recomputed) -> CheckResult:
+    from openspecializer.evaluation.fairness import group_report
+
+    g = c.cfg.gates
+    if g.fairness_field is None:
+        return _ok("fairness.group_disparity", True, "no fairness field configured", Severity.INFO)
+    test = c.split("test")
+    kw = {"min_group_size": g.fairness_min_group_size}
+    champ = group_report(test, r.champ.correct, g.fairness_field, **kw)
+    cand = group_report(test, r.cand.correct, g.fairness_field, **kw)
+    if len(cand.accuracy) < 2:
+        return _ok(
+            "fairness.group_disparity",
+            False,
+            f"fewer than 2 groups with >= {g.fairness_min_group_size} examples (fail-closed)",
+            groups=cand.support,
+        )
+    return _ok(
+        "fairness.group_disparity",
+        cand.disparity - champ.disparity <= g.max_disparity_increase + 1e-12,
+        candidate_disparity=cand.disparity,
+        champion_disparity=champ.disparity,
+        worst_group=cand.worst_group,
+        groups=cand.accuracy,
+        t_max_increase=g.max_disparity_increase,
     )
 
 
@@ -589,19 +659,27 @@ def chk_routing_policy(c: _Ctx) -> CheckResult:
 
 
 def chk_monitor(c: _Ctx) -> CheckResult:
+    from openspecializer.evaluation.drift import drift_alarms
+
     rep = c.load("monitor:report")
     m = c.cfg.monitor
-    # Drift alarms only when it is both material (beyond the configured tolerance) and
-    # statistically significant; Bonferroni across the three monitor tests keeps the family-wise
-    # false-rollback rate <= alpha on small windows.
-    a = m.alpha / 3.0
-    acc_drift = rep["accuracy_drop"] > m.max_accuracy_drop and rep["accuracy_drop_p_value"] < a
-    psi_drift = rep["confidence_psi"] > m.max_psi and rep["confidence_psi_p_value"] < a
-    oov_drift = rep["oov_rate_increase"] > m.max_oov_increase and rep["oov_rate_p_value"] < a
-    ok = not acc_drift and not psi_drift and not oov_drift
+    # Every executed ramp step is re-judged with the shared rule (material AND significant,
+    # Bonferroni over 3 tests x configured steps). A halted ramp, or a ramp that did not reach
+    # its configured final step, can never pass.
+    ramp = list(m.ramp) or [c.cfg.routing.canary_weight]
+    steps = rep.get("steps", [rep])
+    alarms = [{k: v for k, v in drift_alarms(w, m, n_windows=len(ramp)).items() if v} for w in steps]
+    fired = [i for i, al in enumerate(alarms) if al]
+    complete = rep.get("halted_at") is None and len(steps) == len(ramp)
+    ok = not fired and complete
     return _ok(
         "monitor.no_drift",
         ok,
+        ""
+        if ok
+        else (f"drift at ramp step {fired[0]}: {sorted(alarms[fired[0]])}" if fired else "ramp incomplete"),
+        steps=len(steps),
+        ramp=ramp,
         accuracy_drop=rep["accuracy_drop"],
         drop_p_value=rep["accuracy_drop_p_value"],
         psi_p_value=rep["confidence_psi_p_value"],

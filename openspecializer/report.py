@@ -189,6 +189,15 @@ def render_markdown(rep: dict[str, Any]) -> str:
             mark = "✅" if c["passed"] else ("❌" if c["severity"] == "critical" else "⚠️")
             L.append(f"| `{c['name']}` | {mark} | {obs or _fmt(c['message'])} |")
         L.append("")
+    failed = [c for c in pv["checks"] if not c["passed"]] if pv else []
+    if failed:
+        from openspecializer.auditor.catalog import describe
+
+        L += ["## How to fix", ""]
+        for c in failed:
+            info = describe(c["name"])
+            L.append(f"- `{c['name']}`: {_fmt(info.remediation) if info else _fmt(c['message'])}")
+        L.append("")
     if rep["explanation"]:
         L += ["## What changed (verified explanation)", ""] + [f"- {s}" for s in rep["explanation"]] + [""]
     if rep["calibration"]:

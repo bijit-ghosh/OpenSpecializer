@@ -36,6 +36,25 @@ governance:
 * Approvals are run *inputs*: `openspecializer replay` carries them over, so a governed run still replays
   bit-for-bit.
 
+## Must-pass regression suite
+
+Some cases must never break, whatever the average says: the escalation that went wrong last quarter, a
+regulator's example, a VIP customer's phrasing. List them in a JSONL file (`id`, input, label) and point the
+config at it:
+
+```yaml
+dataset:
+  must_pass_path: data/must_pass.jsonl
+gates:
+  must_pass_mode: all          # or no_regression: only cases the champion already passes must keep passing
+```
+
+The Auditor re-runs the suite on the candidate (and, for `no_regression`, the champion) and blocks on any failing
+id (`promotion.must_pass`). The suite is held out exactly like the golden set: hygiene removes contaminated training
+records and the Auditor's leakage check covers it. An empty, malformed or duplicate-id suite fails the run at
+INGEST. A configured suite with no evidence at the gate fails closed. The file's path is in the hashed config;
+review changes to its contents like code.
+
 ## Policy as code
 
 Organisation-specific promotion rules are plain Python functions registered under a dotted name and selected in the
@@ -48,7 +67,12 @@ from openspecializer.policy import PromotionView, register_check, result
 @register_check("acme.no_escalate_regression")
 def no_escalate_regression(v: PromotionView):
     r = v.recall("escalate")  # computed from the Auditor's own re-evaluation
-    return result("acme.no_escalate_regression", r["candidate"] >= r["champion"], **r)
+    return result(
+        "acme.no_escalate_regression",
+        r["candidate"] >= r["champion"],
+        candidate=r["candidate"],
+        champion=r["champion"],
+    )
 ```
 
 ```yaml

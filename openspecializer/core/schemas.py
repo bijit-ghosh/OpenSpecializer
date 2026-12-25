@@ -41,6 +41,11 @@ class DatasetSpec(Frozen):
     golden_path: str | None = Field(
         default=None, description="Fixed, held-out golden eval set used for contamination checks."
     )
+    must_pass_path: str | None = Field(
+        default=None,
+        description="Pinned regression suite (JSONL: id, input, label) of critical cases the candidate "
+        "must get right; decontaminated from training like the golden set.",
+    )
 
 
 class TaskSpec(Frozen):
@@ -195,6 +200,12 @@ class GatePolicy(Frozen):
         description="Max increase in over-confidence error (the ECE share where confidence > accuracy).",
     )
     calibration_bins: int = Field(default=10, ge=2, le=50)
+    # --- must-pass regression suite ------------------------------------------------------------
+    must_pass_mode: Literal["all", "no_regression"] = Field(
+        default="all",
+        description="'all': every must-pass case must be correct; 'no_regression': no case the "
+        "champion gets right may be broken.",
+    )
     # --- statistical power ------------------------------------------------------------------
     min_power: float = Field(
         default=0.8,

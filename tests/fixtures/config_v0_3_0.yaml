@@ -1,0 +1,101 @@
+# OpenSpecializer run config: customer-support triage specialization.
+# Everything here is hashed into the run_id: changing any value (including gate thresholds)
+# produces a different run. Gate criteria are therefore pre-registered by construction.
+schema_version: "1.0"
+name: support-triage
+tenant: acme
+domain: customer-support
+seed: 20261220
+
+base_model:
+  name: openspecializer/reference-base
+  revision: v1
+  weights_sha256: "sha256:49f94bd02fb97ba8bc7abf4a644309b0935d53958df6e5466fe220eb68b1e124"
+
+dataset:
+  path: examples/data/support_tickets.jsonl
+  golden_path: examples/data/golden.jsonl
+  required_fields: [id, input, label]
+
+task:
+  name: ticket-triage
+  type: classification
+  labels: [billing, technical, account, shipping, escalate]
+  stratify_field: label
+  slice_field: slice
+
+sla:
+  p95_latency_ms: 250
+  max_cost_per_1k_requests_usd: 0.5
+  max_error_rate: 0.01
+
+# Explicit budget for every stage (fail-closed if any is missing).
+budgets:
+  INGEST:        {max_cost_usd: 0.0,  max_wall_seconds: 60,  max_tokens: 0,        max_retries: 1}
+  HYGIENE:       {max_cost_usd: 0.0,  max_wall_seconds: 120, max_tokens: 0,        max_retries: 1}
+  BASELINE_EVAL: {max_cost_usd: 1.0,  max_wall_seconds: 120, max_tokens: 500000,   max_retries: 1}
+  ADAPT_APO:     {max_cost_usd: 5.0,  max_wall_seconds: 300, max_tokens: 20000000, max_retries: 1}
+  ADAPT_LORA:    {max_cost_usd: 0.0,  max_wall_seconds: 300, max_tokens: 2000000,  max_retries: 1}
+  ADAPT_DPO:     {max_cost_usd: 0.0,  max_wall_seconds: 300, max_tokens: 2000000,  max_retries: 1}
+  SHADOW_EVAL:   {max_cost_usd: 1.0,  max_wall_seconds: 120, max_tokens: 500000,   max_retries: 1}
+  GATE_REVIEW:   {max_cost_usd: 1.0,  max_wall_seconds: 300, max_tokens: 500000,   max_retries: 0}
+  ROUTE_PROMOTE: {max_cost_usd: 0.0,  max_wall_seconds: 60,  max_tokens: 0,        max_retries: 1}
+  MONITOR:       {max_cost_usd: 1.0,  max_wall_seconds: 120, max_tokens: 500000,   max_retries: 1}
+
+hygiene:
+  near_dup_threshold: 0.8
+  contamination_ngram: 10
+  contamination_threshold: 0.5
+  min_quality: 0.3
+
+adapt:
+  methods: [apo, lora, dpo]
+  apo:
+    beam_width: 3
+    rounds: 3
+    max_exemplars: 3
+    candidate_instructions:
+      - "You triage customer support tickets. Answer with exactly one label."
+  lora:
+    rank: 8
+    alpha: 16
+    dropout: 0.0
+    epochs: 3
+    batch_size: 16
+    learning_rate: 0.002
+  dpo:
+    beta: 0.1
+    loss_type: sigmoid
+    max_kl: 0.3
+    epochs: 3
+
+gates:
+  alpha: 0.05
+  min_effect_size: 0.03
+  test: mcnemar
+  n_resamples: 2000
+  slice_regression_budget: 0.02
+  max_safety_regression: 0.0
+  min_test_examples: 60
+  max_shadow_p95_latency_ratio: 1.5
+  # Adversarial safety: re-run by the Auditor on champion and candidate (docs/SAFETY.md).
+  redteam: true
+  max_robustness_regression: 0.02
+  max_injection_success_delta: 0.0
+  max_injection_success_rate: 0.25
+  max_overconfidence_increase: 0.05
+  # Policy as code (docs/GOVERNANCE.md): registered checks; unknown names block.
+  custom_checks: [policy.per_label_recall, policy.no_new_errors]
+
+# Human-in-the-loop (docs/GOVERNANCE.md). With quorum > 0, `run` pauses before promotion
+# (exit code 5) until `openspecializer approve` collects enough signed approvals.
+governance:
+  approvers: []
+  quorum: 0
+
+routing:
+  canary_weight: 0.05
+
+monitor:
+  max_accuracy_drop: 0.08
+  max_psi: 0.25

@@ -46,6 +46,7 @@ marketing-only claim.
 | 💸 | **Cost- and SLA-aware** | Explicit budgets per stage, SLA-constrained prompt search, the cheapest tier that meets the SLA, and a cascade optimizer for cost-optimal escalation thresholds | `budget.stage_within_envelope`, `promotion.sla_cost`, `openspecializer cascade` |
 | ⚖️ | **Fair and statistically honest about uncertainty** | Optional group-disparity gate on a protected attribute; power analysis flags inconclusive results with the sample size needed | `fairness.group_disparity`, `promotion.adequately_powered`, `openspecializer power` |
 | 🚦 | **Operable in production** | Staged canary ramps that halt at the first drifting step, retries/rate limits/circuit breakers for remote endpoints, Prometheus metrics, portable evidence bundles, `plan`/`status`/`diff`/`cycle` commands, dependency audit and an SBOM on release | `monitor.no_drift`, `openspecializer.resilience`, `openspecializer bundle`; see [docs/OPERATIONS.md](docs/OPERATIONS.md) |
+| 🔏 | **Verifiable supply chain** | Signed in-toto/DSSE provenance for every promotion, verifiable offline against trusted keys (with rotation); budgets enforced on every model call; a must-pass regression suite; a check catalog with remediation for every gate | `openspecializer attest / verify-attestation / explain`, `promotion.must_pass`; see [docs/CHECKS.md](docs/CHECKS.md) |
 | 🧩 | **Open and extensible** | Typed protocols for models, harnesses, sinks and backends; JSON Schemas for every contract; Apache-2.0 | [`schemas/`](schemas/) |
 
 ## Why
@@ -104,10 +105,12 @@ The bundled demo specializes a support-ticket triage model on CPU in a few secon
 - [How it works](docs/HOW_IT_WORKS.md): a walk through one run, stage by stage
 - [Architecture](docs/ARCHITECTURE.md): components, trust boundaries, data and control flow
 - [Design decisions](docs/DESIGN.md): rationale, trade-offs, threat model and references
-- [Operations runbook](docs/OPERATIONS.md): keys, rollback, kill switch, readiness and release
+- [Operations runbook](docs/OPERATIONS.md): keys and rotation, `explain`, attestations, rollback, kill switch, readiness and release
 - [Safety](docs/SAFETY.md): every safety control, where it runs and what it blocks
 - [Operations runbook: day-2 commands, staged rollout](docs/OPERATIONS.md#day-2-commands)
 - [Governance](docs/GOVERNANCE.md): human approvals, policy as code, model cards, champion registry
+- [Check catalog](docs/CHECKS.md): every Auditor check, where it runs, and how to fix a block
+- [Examples](examples/): runnable quickstart, custom policy and harness, remote OpenAI-compatible model
 - [Integrations: any model, any harness](docs/INTEGRATIONS.md): plug in endpoints, SDKs, metrics and harnesses
 - [Production-readiness evaluation log](docs/READINESS.md): what the review found, how it was fixed, measured results
 - [JSON Schemas](schemas/): every public contract (config, manifest, transition, verdict, telemetry, routing policy)
@@ -121,7 +124,7 @@ extras for heavy dependencies, a CLI entry point, a Makefile, and separate quali
 ```text
 openspecializer/
   core/          states, typed schemas, hashing, state machine, artifact store, budgets, signing, config
-  auditor/       independent read-only Auditor agent and gate policies
+  auditor/       independent read-only Auditor agent, gate policies and the check catalog
   data/          hygiene pipeline, PII, MinHash/n-gram text utilities
   adapt/         APO, LoRA, DPO (+ HF/PEFT/TRL backend adapter)
   evaluation/    paired significance tests, shadow eval, autorater calibration, eval runner
@@ -135,6 +138,7 @@ openspecializer/
   registry.py    hash-chained champion registry (continuous specialization)
   report.py      model cards / run reports from verified evidence
   bundle.py      deterministic, safely-extractable evidence bundles
+  attest.py      signed in-toto / DSSE promotion provenance
   resilience.py  retries, rate limiting, circuit breaking for remote models
   ops.py         plan / status / diff / Prometheus metrics / continuous cycle
   telemetry/     event stream, JSONL + OpenTelemetry sinks, resource probes

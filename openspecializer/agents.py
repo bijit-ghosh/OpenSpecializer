@@ -129,6 +129,17 @@ class IngestAgent:
         if ds.golden_path:
             golden = load_jsonl(self._path(ds.golden_path))
             ctx.put("dataset:golden", ArtifactKind.DATASET_SPLIT, golden, metadata={"n": len(golden)})
+        if ds.must_pass_path:
+            suite = load_jsonl(self._path(ds.must_pass_path))
+            t = ctx.config.task
+            need = ("id", t.input_field, t.label_field)
+            bad = [str(r.get("id", i)) for i, r in enumerate(suite) if any(k not in r for k in need)]
+            if not suite or bad:
+                raise DataContractError(f"must-pass suite is empty or malformed (records {bad[:5]})")
+            ids = [str(r["id"]) for r in suite]
+            if len(set(ids)) != len(ids):
+                raise DataContractError("must-pass suite has duplicate ids")
+            ctx.put("dataset:must_pass", ArtifactKind.DATASET_SPLIT, suite, metadata={"n": len(suite)})
 
 
 class HygieneAgent:
@@ -138,6 +149,8 @@ class HygieneAgent:
         cfg = ctx.config
         raw = ctx.load("dataset:raw")
         golden = ctx.load("dataset:golden") if "dataset:golden" in ctx.bindings else []
+        # The must-pass suite is held out exactly like the golden set (never trained on).
+        golden = golden + (ctx.load("dataset:must_pass") if "dataset:must_pass" in ctx.bindings else [])
         pipe = HygienePipeline(
             cfg.hygiene,
             cfg.task,
@@ -373,7 +386,7 @@ class GateReviewAgent:
             gold=[str(r[cfg.task.label_field]) for r in test],
             slices=list(res.slices),
             vocabulary=vocabulary,
-            white_box=isinstance(cand_client, ReferenceModel),
+            white_box=isinstance(getattr(cand_client, "inner", cand_client), ReferenceModel),
             calibration_bins=cfg.gates.calibration_bins,
         )
         ctx.put(

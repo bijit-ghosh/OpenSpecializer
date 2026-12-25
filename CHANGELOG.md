@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 (2026-12-25)
+
+* **In-flight budget enforcement**: every model call in a stage goes through a budget-checking proxy
+  (`BudgetMeter.guard`). A stage past its wall-clock, cost or token budget fails at the next call, not after a whole
+  evaluation pass, which caps the damage from a slow or stuck remote endpoint.
+* **Must-pass regression suite**: `dataset.must_pass_path` plus `gates.must_pass_mode` (`all` | `no_regression`).
+  The Auditor re-runs pinned critical cases and blocks on any failure (`promotion.must_pass`). The suite is
+  decontaminated from training like the golden set; a malformed or duplicate suite fails at INGEST.
+* **Check catalog and `explain`**: every Auditor check has a documented purpose, gate and remediation
+  (`openspecializer/auditor/catalog.py`, rendered to `docs/CHECKS.md` by `make docs`). A test fails if a check is
+  missing from it. `openspecializer explain RUN_DIR` lists each BLOCK/WARN with the fix; model cards gain a
+  *How to fix* section.
+* **Signed provenance**: `openspecializer attest` emits an in-toto Statement in a DSSE envelope (Ed25519) over the
+  promoted artifacts' SHA-256 digests. `verify-attestation` checks it against trusted keys, optionally against the
+  run directory's bytes, and with `--require-promoted` exits 6 for a run that was not promoted. Unverifiable runs are
+  never attested.
+* **Auditor key rotation**: `verify --pubkey`, `verify-attestation --pubkey` and `registry register --auditor-pubkey`
+  accept a comma-separated trusted key set.
+* **Examples**: `examples/quickstart.py`, `examples/custom_policy_and_harness.py` and `examples/remote_model.py`
+  (with a self-contained OpenAI-compatible server). All three run in the test suite.
+* **Backward compatibility**: the v0.1.0 and v0.3.0 shipped configs are test fixtures and must keep loading.
+
 ## 0.4.0 (2026-12-23)
 
 * **Staged rollout**: `monitor.ramp` (for example `[0.05, 0.25, 0.5]`) serves the monitoring window in steps of

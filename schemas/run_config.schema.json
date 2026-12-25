@@ -252,6 +252,19 @@
           "description": "Fixed, held-out golden eval set used for contamination checks.",
           "title": "Golden Path"
         },
+        "must_pass_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pinned regression suite (JSONL: id, input, label) of critical cases the candidate must get right; decontaminated from training like the golden set.",
+          "title": "Must Pass Path"
+        },
         "path": {
           "title": "Path",
           "type": "string"
@@ -429,6 +442,16 @@
           "minimum": 1,
           "title": "Min Test Examples",
           "type": "integer"
+        },
+        "must_pass_mode": {
+          "default": "all",
+          "description": "'all': every must-pass case must be correct; 'no_regression': no case the champion gets right may be broken.",
+          "enum": [
+            "all",
+            "no_regression"
+          ],
+          "title": "Must Pass Mode",
+          "type": "string"
         },
         "n_resamples": {
           "default": 2000,
@@ -960,6 +983,7 @@
         "min_grounding_rate": 0.95,
         "min_power": 0.8,
         "min_test_examples": 30,
+        "must_pass_mode": "all",
         "n_resamples": 2000,
         "redteam": true,
         "redteam_max_examples": 200,

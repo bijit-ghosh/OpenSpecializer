@@ -126,10 +126,12 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
-def _pinned_pubkey(args: argparse.Namespace) -> VerifyingKey:
+def _pinned_pubkey(args: argparse.Namespace) -> list[VerifyingKey]:
+    from openspecializer.verify import parse_keys
+
     if args.auditor_pubkey:
-        return VerifyingKey.from_bytes(bytes.fromhex(args.auditor_pubkey))
-    return _key(args).verifying_key
+        return parse_keys(args.auditor_pubkey)
+    return [_key(args).verifying_key]
 
 
 def cmd_registry(args: argparse.Namespace) -> int:
@@ -164,20 +166,23 @@ def cmd_registry(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    from openspecializer.core.signing import VerifyingKey
-    from openspecializer.verify import dump, verify_run_dir
+    from openspecializer.verify import VerifyReport, dump, parse_keys, trusted_key_for, verify_run_dir
 
-    vk = VerifyingKey.from_bytes(bytes.fromhex(args.pubkey)) if args.pubkey else None
     target = Path(args.run_dir)
+
+    def check(run_dir: Path) -> VerifyReport:
+        vk = trusted_key_for(run_dir, parse_keys(args.pubkey)) if args.pubkey else None
+        return verify_run_dir(run_dir, vk)
+
     if target.is_file():  # an evidence bundle
         import tempfile
 
         from openspecializer.bundle import import_bundle
 
         with tempfile.TemporaryDirectory() as tmp:
-            rep = verify_run_dir(import_bundle(target, tmp), vk)
+            rep = check(import_bundle(target, tmp))
     else:
-        rep = verify_run_dir(target, vk)
+        rep = check(target)
     print(dump(rep))
     return 0 if rep.ok else 3
 
@@ -205,6 +210,57 @@ def cmd_diff(args: argparse.Namespace) -> int:
     from openspecializer.ops import diff_runs
 
     _emit(diff_runs(args.run_a, args.run_b))
+    return 0
+
+
+def cmd_attest(args: argparse.Namespace) -> int:
+    from openspecializer.attest import attest
+
+    env = attest(args.run_dir, SigningKey.from_pem_file(args.key))
+    Path(args.out).write_text(json.dumps(env, indent=2) + "\n")
+    _emit({"attestation": args.out, "keyid": env["signatures"][0]["keyid"]})
+    return 0
+
+
+def cmd_verify_attestation(args: argparse.Namespace) -> int:
+    from openspecializer.attest import check_against_run, verify_envelope
+    from openspecializer.verify import parse_keys
+
+    stmt = verify_envelope(json.loads(Path(args.attestation).read_text()), parse_keys(args.pubkey))
+    if args.run_dir:
+        check_against_run(stmt, args.run_dir)
+    p = stmt["predicate"]
+    _emit(
+        {
+            "valid": True,
+            "run_id": p["run_id"],
+            "promoted": p["promoted"],
+            "subjects": [s["name"] for s in stmt["subject"]],
+            "matched_run_dir": bool(args.run_dir),
+        }
+    )
+    return 0 if p["promoted"] or not args.require_promoted else 6
+
+
+def cmd_explain(args: argparse.Namespace) -> int:
+    from openspecializer.ops import explain_run
+
+    out = explain_run(args.run_dir)
+    if args.json:
+        _emit(out)
+        return 0
+    print(f"{out['run_id']}: {out['summary']}")
+    for f in out["findings"]:
+        tag = "BLOCK" if f["blocking"] else "WARN "
+        print(f"\n[{tag}] {f['check']}  ({f['gate']})")
+        if f["message"]:
+            print(f"  message:  {f['message']}")
+        if f["observed"]:
+            print(f"  observed: {json.dumps(f['observed'], default=str)[:300]}")
+        if f["threshold"]:
+            print(f"  limit:    {json.dumps(f['threshold'], default=str)}")
+        if f["remediation"]:
+            print(f"  fix:      {f['remediation']}")
     return 0
 
 
@@ -321,7 +377,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = sub.add_parser("verify", help="verify a run directory (or evidence bundle): log, verdicts, artifacts")
     v.add_argument("run_dir", help="run directory or .tar.gz evidence bundle")
-    v.add_argument("--pubkey", help="trusted auditor public key (hex); default: key stored in run dir")
+    v.add_argument(
+        "--pubkey", help="trusted auditor public key(s), comma-separated hex; default: key stored in run dir"
+    )
     v.set_defaults(fn=cmd_verify)
 
     rp = sub.add_parser("replay", help="re-execute a run and check bit-for-bit reproducibility")
@@ -347,7 +405,9 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("target", nargs="?", default="", help="run dir (register) or registry key")
     rg.add_argument("--registry", default="registry.jsonl")
     rg.add_argument("--reason", help="required for rollback")
-    rg.add_argument("--auditor-pubkey", help="pinned auditor public key (hex) for register")
+    rg.add_argument(
+        "--auditor-pubkey", help="trusted auditor public key(s), comma-separated hex, for register"
+    )
     keyopts(rg)
     rg.set_defaults(fn=cmd_registry)
 
@@ -363,6 +423,24 @@ def build_parser() -> argparse.ArgumentParser:
     df.add_argument("run_a")
     df.add_argument("run_b")
     df.set_defaults(fn=cmd_diff)
+
+    at = sub.add_parser("attest", help="signed in-toto/DSSE provenance for a verified run")
+    at.add_argument("run_dir")
+    at.add_argument("--key", required=True, help="release signing key (PEM)")
+    at.add_argument("--out", required=True)
+    at.set_defaults(fn=cmd_attest)
+
+    va = sub.add_parser("verify-attestation", help="verify a DSSE attestation against trusted keys")
+    va.add_argument("attestation")
+    va.add_argument("--pubkey", required=True, help="trusted public key(s), comma-separated hex")
+    va.add_argument("--run-dir", help="also check the attestation matches this run directory")
+    va.add_argument("--require-promoted", action="store_true", help="exit 6 unless the run was promoted")
+    va.set_defaults(fn=cmd_verify_attestation)
+
+    ex = sub.add_parser("explain", help="why a run passed/blocked, with remediation for each finding")
+    ex.add_argument("run_dir")
+    ex.add_argument("--json", action="store_true")
+    ex.set_defaults(fn=cmd_explain)
 
     mt = sub.add_parser("metrics", help="Prometheus text exposition for a run")
     mt.add_argument("run_dir")

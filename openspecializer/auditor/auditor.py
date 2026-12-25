@@ -187,6 +187,7 @@ def chk_no_leakage(c: _Ctx) -> CheckResult:
         if g and len(g & train_grams) / len(g) >= c.cfg.hygiene.contamination_threshold:
             contaminated += 1
     golden = c.load("dataset:golden") if "dataset:golden" in c.ev.bindings else []
+    golden += c.load("dataset:must_pass") if "dataset:must_pass" in c.ev.bindings else []
     golden_hits = 0
     for r in golden:
         g = ngrams(tokenize(r[f]), n)
@@ -393,6 +394,7 @@ def promotion_checks(c: _Ctx) -> list[CheckResult]:
     checks.append(_chk_interpretability(c, r))
     checks.append(_chk_calibration(c, r))
     checks.append(_chk_power(c, r, res.p_value < g.alpha and res.effect > 0))
+    checks.append(chk_must_pass(c))
     checks.append(_chk_fairness(c, r))
     checks.extend(_chk_redteam(c))
     checks.extend(_chk_custom(c, r))
@@ -494,6 +496,30 @@ def _chk_power(c: _Ctx, r: _Recomputed, significant: bool) -> CheckResult:
         else f"inconclusive: n={pr.n}, ~{pr.required_n} needed to detect the minimum effect",
         Severity.WARNING,
         **obs,
+    )
+
+
+def chk_must_pass(c: _Ctx) -> CheckResult:
+    """Pinned regression suite: critical cases re-run by the Auditor on both arms."""
+    g = c.cfg.gates
+    if c.cfg.dataset.must_pass_path is None:
+        return _ok("promotion.must_pass", True, "no must-pass suite configured", Severity.INFO)
+    if "dataset:must_pass" not in c.ev.bindings:
+        return _ok("promotion.must_pass", False, "must-pass suite configured but not presented (fail-closed)")
+    suite = c.load("dataset:must_pass")
+    cand = c.harness.run(c.model_factory(c.variant("variant:candidate")), suite, c.cfg.task)
+    failing = [i for i, s in zip(cand.ids, cand.correct, strict=True) if s < 0.5]
+    if g.must_pass_mode == "no_regression":  # noqa: S105  # nosec B105
+        champ = c.harness.run(c.model_factory(c.variant("variant:champion")), suite, c.cfg.task)
+        passed_before = {i for i, s in zip(champ.ids, champ.correct, strict=True) if s >= 0.5}
+        failing = [i for i in failing if i in passed_before]
+    return _ok(
+        "promotion.must_pass",
+        not failing,
+        f"{len(failing)} must-pass case(s) failing" if failing else "",
+        n=cand.n,
+        failing_ids=sorted(failing)[:50],
+        mode=g.must_pass_mode,
     )
 
 
@@ -796,6 +822,7 @@ def kinds_for_roles() -> dict[str, ArtifactKind]:
     return {
         "dataset:raw": ArtifactKind.DATASET_SPLIT,
         "dataset:golden": ArtifactKind.DATASET_SPLIT,
+        "dataset:must_pass": ArtifactKind.DATASET_SPLIT,
         "split:train": ArtifactKind.DATASET_SPLIT,
         "split:val": ArtifactKind.DATASET_SPLIT,
         "split:test": ArtifactKind.DATASET_SPLIT,

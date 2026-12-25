@@ -9,7 +9,9 @@ export OPENSPECIALIZER_AUDITOR_KEY_PATH=/secure/auditor.pem
 
 * Production: store the key in a KMS or HSM and mount it read-only into the Auditor's process only (see `Dockerfile`).
 * Publish the `public_key_hex` printed by `keygen`; verifiers pin it (`openspecializer verify --pubkey`).
-* Rotation: generate a new key and record the new key id. Old runs stay verifiable with the old public key.
+* Rotation: generate a new key and keep the old public key in the trusted set. `verify --pubkey`, `verify-attestation
+  --pubkey` and `registry register --auditor-pubkey` take a comma-separated list (`OLD_HEX,NEW_HEX`); each run is checked
+  against the key recorded in it, which must be in the set. Drop the old key once no run you rely on still needs it.
 * Without a key the engine refuses to start (`ConfigError ... fail-closed`). `--ephemeral-key` is for development.
 
 ## Running
@@ -55,11 +57,37 @@ run rolls back; the Auditor re-judges every executed step and refuses an incompl
 ## Reading a blocked run
 
 ```bash
-jq '.body.checks[] | select(.passed == false)' runs/<run_id>/verdicts/*.json
+openspecializer explain runs/<run_id>          # every BLOCK / WARN with observed values, limits and how to fix it
+openspecializer explain runs/<run_id> --json
 ```
 
-Each failed check carries `observed` values and `threshold`s. The `blocked_by` field of the run output lists
-failing check names.
+Remediation notes come from the check catalog, [docs/CHECKS.md](CHECKS.md); the model card adds a *How to fix*
+section for any failed check. The raw evidence is in the signed verdicts:
+`jq '.body.checks[] | select(.passed == false)' runs/<run_id>/verdicts/*.json`.
+
+## Budgets are enforced in flight
+
+Each stage's model calls go through a budget-checking proxy, so a stage that passes its wall-clock, cost or token
+budget fails at the next call rather than after a whole evaluation pass. Against a slow remote endpoint this caps the
+time and money a stuck stage can burn. The failure is a `BudgetExceededError`, retried under `max_retries` like any
+other stage failure.
+
+## Provenance attestations
+
+`attest` turns a *verified* run into a signed [in-toto](https://in-toto.io) Statement in a
+[DSSE](https://github.com/secure-systems-lab/dsse) envelope. Its subjects are the promoted artifacts (by SHA-256),
+and its predicate holds the run id, config hash, transition-log head, auditor key id and the promotion verdict. A
+deployer can check it without trusting the pipeline:
+
+```bash
+openspecializer keygen --out release.pem
+openspecializer attest runs/<run_id> --key release.pem --out promotion.intoto.json
+openspecializer verify-attestation promotion.intoto.json --pubkey <release_pub_hex> --require-promoted   # exit 6 if not promoted
+openspecializer verify-attestation promotion.intoto.json --pubkey <release_pub_hex> --run-dir runs/<run_id>  # also match the bytes
+```
+
+An unverifiable run is never attested. Use a release key separate from the Auditor key: the attestation states that
+this verified run produced these bytes, and the verdicts inside it stay signed by the Auditor.
 
 ## Model cards, approvals and the registry
 

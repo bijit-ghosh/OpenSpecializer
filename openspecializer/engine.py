@@ -210,7 +210,7 @@ class Engine:
                 bindings=self.sm.bindings(),
                 meter=meter,
                 telemetry=self.telemetry,
-                model_factory=self.model_factory,
+                model_factory=self._metered_factory(meter),
                 _store=self.store,
                 harness=self.harness,
             )
@@ -238,6 +238,13 @@ class Engine:
             )
         self._escape(f"retries exhausted in {state}: {last_error}")
         return self.sm.state
+
+    def _metered_factory(self, meter: BudgetMeter) -> Callable[[VariantSpec], ModelClient]:
+        def make(spec: VariantSpec) -> ModelClient:
+            client: ModelClient = meter.guard(self.model_factory(spec))
+            return client
+
+        return make
 
     @property
     def awaiting_approval(self) -> bool:

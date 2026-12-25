@@ -31,6 +31,28 @@ class VerifyReport:
         return not self.errors
 
 
+def parse_keys(spec: str) -> list[VerifyingKey]:
+    """Comma-separated hex public keys -> verifying keys (a trusted set, for key rotation)."""
+    keys = [VerifyingKey.from_bytes(bytes.fromhex(h.strip())) for h in spec.split(",") if h.strip()]
+    if not keys:
+        raise IntegrityError("no trusted public keys given")
+    return keys
+
+
+def trusted_key_for(run_dir: str | Path, trusted: VerifyingKey | list[VerifyingKey]) -> VerifyingKey:
+    """The key from ``trusted`` that signed this run (fail-closed if none does).
+
+    Supports auditor key rotation: keep old and new public keys in the trusted set; each run
+    is verified against the one recorded in it, which must be in the set.
+    """
+    keys = trusted if isinstance(trusted, list) else [trusted]
+    stored = (Path(run_dir) / "auditor_pubkey.hex").read_text().strip()
+    for k in keys:
+        if k.to_bytes().hex() == stored:
+            return k
+    raise IntegrityError("run was audited by a key that is not in the trusted set")
+
+
 def verify_run_dir(run_dir: str | Path, verifying_key: VerifyingKey | None = None) -> VerifyReport:
     d = Path(run_dir)
     cfg = RunConfig.model_validate_json((d / "config.json").read_text())

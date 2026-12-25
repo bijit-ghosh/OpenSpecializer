@@ -10,9 +10,10 @@ Register organisation-specific checks at import time::
     from openspecializer.policy import register_check, PromotionView, result
 
     @register_check("acme.no_escalate_regression")
-    def _no_escalate_regression(v: PromotionView):
+    def _no_escalate_regression(v: PromotionView) -> CheckResult:
         rc = v.recall("escalate")
-        return result("acme.no_escalate_regression", rc["candidate"] >= rc["champion"], **rc)
+        ok = rc["candidate"] >= rc["champion"]
+        return result("acme.no_escalate_regression", ok, candidate=rc["candidate"], champion=rc["champion"])
 
 The fully-qualified names of the resolved functions are folded into the Auditor's policy hash
 recorded in every verdict, so swapping an implementation is visible in the audit trail.

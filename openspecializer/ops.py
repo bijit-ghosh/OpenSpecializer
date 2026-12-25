@@ -221,3 +221,38 @@ def cycle(
         "registered": None if entry is None else {"seq": entry.seq, "variant_id": entry.variant_id},
         "run_dir": str(run_dir),
     }
+
+
+def explain_run(run_dir: str | Path) -> dict[str, Any]:
+    """Why a run is where it is: every failed or warning check, with the catalog's remediation."""
+    from openspecializer.auditor.catalog import describe
+
+    d = Path(run_dir)
+    cfg, sm = _load(d)
+    findings: list[dict[str, Any]] = []
+    for v in _verdicts(d):
+        for c in v.body.checks:
+            if c.passed:
+                continue
+            info = describe(c.name)
+            findings.append(
+                {
+                    "gate": f"{v.body.gate_from}->{v.body.gate_to}",
+                    "check": c.name,
+                    "blocking": c.severity.value == "critical",
+                    "message": c.message,
+                    "observed": c.observed,
+                    "threshold": c.threshold,
+                    "verifies": None if info is None else info.verifies,
+                    "remediation": None if info is None else info.remediation,
+                    "verdict_id": v.verdict_id,
+                }
+            )
+    blocking = [f for f in findings if f["blocking"]]
+    if sm.state == State.COMPLETED:
+        summary = "promoted: every gate passed" + (f" ({len(findings)} warning(s))" if findings else "")
+    elif blocking:
+        summary = f"{sm.state.value}: blocked by {', '.join(sorted({str(f['check']) for f in blocking}))}"
+    else:
+        summary = f"{sm.state.value}: {sm.records[-1].reason if sm.records else 'not started'}"
+    return {"run_id": cfg.run_id, "state": sm.state.value, "summary": summary, "findings": findings}

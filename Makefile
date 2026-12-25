@@ -1,4 +1,4 @@
-.PHONY: install dev test lint typecheck security schemas readiness demo verify clean
+.PHONY: install dev test lint typecheck security schemas docs readiness demo verify clean
 
 install:
 	pip install -e .
@@ -17,6 +17,9 @@ typecheck:
 
 security:
 	bandit -q -c pyproject.toml -r openspecializer -lll
+
+docs:
+	python -m openspecializer.auditor.catalog
 
 schemas:
 	python -m openspecializer.schema_export

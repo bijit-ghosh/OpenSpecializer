@@ -104,11 +104,15 @@ class Registry:
         return sorted({e.key for e in self.entries})
 
     # -- mutations ----------------------------------------------------------------------------
-    def register(self, run_dir: str | Path, auditor_key: VerifyingKey) -> RegistryEntry:
+    def register(self, run_dir: str | Path, auditor_key: VerifyingKey | list[VerifyingKey]) -> RegistryEntry:
         from openspecializer.auditor.auditor import verify_verdict
-        from openspecializer.verify import verify_run_dir
+        from openspecializer.verify import trusted_key_for, verify_run_dir
 
         d = Path(run_dir)
+        try:
+            auditor_key = trusted_key_for(d, auditor_key)
+        except IntegrityError as exc:
+            raise IntegrityError(f"run failed verification: {exc}") from exc
         rep = verify_run_dir(d, auditor_key)
         if not rep.ok:
             raise IntegrityError(f"run failed verification: {rep.errors}")

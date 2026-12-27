@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0 (2026-12-27)
+
+Fixes:
+
+* **CI warnings**: actions moved to `checkout@v7`, `setup-python@v7` and `upload-artifact@v7`, which removes the 12
+  Node.js 20 deprecation warnings on every run (this supersedes the open Dependabot PRs).
+* **Socket leaks**: the local HTTP servers used by the tests and `examples/remote_model.py` now call
+  `server_close()`, and the remote client closes HTTP error responses explicitly. The suite now runs with
+  `filterwarnings = ["error"]`, so any future leak or deprecation fails CI.
+* **Security scan**: the low-severity bandit findings in `modeling.py` were false positives on string-keyed tier
+  constants. They are gone (`TierEconomics` is now a typed dataclass), with no suppressions left behind. CI and the
+  readiness scorecard now run bandit at every severity, not only high.
+* **Packaging**: SPDX license metadata (PEP 639) replaces the deprecated license table and classifier. The build is
+  now warning-free, and CI fails on any build warning.
+* **Error messages**: misuse no longer produces tracebacks.
+  * A config syntax error names the line and column, and validation errors are listed one per field with
+    *did you mean* suggestions.
+  * Missing, unreadable, malformed or encrypted key files, malformed public keys and non-run directories each
+    produce one `error:` line.
+  * `OPENSPECIALIZER_DEBUG=1` shows the traceback. Ctrl-C exits 130.
+* **Untested release path**: the Release workflow had never run. CI now rehearses it on every push: a warning-free
+  build, then a clean-venv install of the wheel, the SBOM, and a 48-step CLI smoke test against both the wheel and the
+  container (non-root). `workflow_dispatch` allows a manual release dry run.
+
+Features:
+
+* **`openspecializer doctor`**: diagnoses the Python version, dependencies, the crypto self-test, the auditor key
+  (loadable, owner-only permissions), workdir writability, disk space, the config, a data pre-flight, dataset hash
+  pinning, and credentials. Each problem comes with its fix, and any failure exits 1.
+* **`plan` pre-flights data**: a missing, empty or malformed dataset, golden or must-pass file, or a mismatched pinned
+  hash is reported before the run starts. The dataset hash is printed so it can be pinned. `plan` gains `--base-dir`.
+* **`scripts/smoke_cli.sh`**: an end-to-end smoke test of every command, with exact exit codes, runnable against any
+  installed build or container image (`IMAGE=...`).
+
 ## 0.5.0 (2026-12-25)
 
 * **In-flight budget enforcement**: every model call in a stage goes through a budget-checking proxy

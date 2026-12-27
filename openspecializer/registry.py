@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from openspecializer.core.artifacts import ArtifactStore
+from openspecializer.core.config import read_run_config
 from openspecializer.core.errors import IntegrityError
 from openspecializer.core.hashing import canonical_json
 from openspecializer.core.schemas import GENESIS_HASH, RegistryEntry, RunConfig, SignedVerdict
@@ -116,7 +117,7 @@ class Registry:
         rep = verify_run_dir(d, auditor_key)
         if not rep.ok:
             raise IntegrityError(f"run failed verification: {rep.errors}")
-        cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+        cfg = read_run_config(d)
         sm = StateMachine(cfg.run_id, auditor_key, d / "transitions.jsonl")
         if sm.state != State.COMPLETED:
             raise IntegrityError(f"only COMPLETED runs can be registered (run is {sm.state})")

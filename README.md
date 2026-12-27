@@ -47,6 +47,7 @@ marketing-only claim.
 | ⚖️ | **Fair and statistically honest about uncertainty** | Optional group-disparity gate on a protected attribute; power analysis flags inconclusive results with the sample size needed | `fairness.group_disparity`, `promotion.adequately_powered`, `openspecializer power` |
 | 🚦 | **Operable in production** | Staged canary ramps that halt at the first drifting step, retries/rate limits/circuit breakers for remote endpoints, Prometheus metrics, portable evidence bundles, `plan`/`status`/`diff`/`cycle` commands, dependency audit and an SBOM on release | `monitor.no_drift`, `openspecializer.resilience`, `openspecializer bundle`; see [docs/OPERATIONS.md](docs/OPERATIONS.md) |
 | 🔏 | **Verifiable supply chain** | Signed in-toto/DSSE provenance for every promotion, verifiable offline against trusted keys (with rotation); budgets enforced on every model call; a must-pass regression suite; a check catalog with remediation for every gate | `openspecializer attest / verify-attestation / explain`, `promotion.must_pass`; see [docs/CHECKS.md](docs/CHECKS.md) |
+| 🩺 | **Easy to diagnose** | `doctor` checks keys (including permissions), workdir, data, config and credentials before a run; misuse produces one actionable line, never a traceback; every CLI command is smoke-tested from the built wheel and the container on every push | `openspecializer doctor`, `scripts/smoke_cli.sh` |
 | 🧩 | **Open and extensible** | Typed protocols for models, harnesses, sinks and backends; JSON Schemas for every contract; Apache-2.0 | [`schemas/`](schemas/) |
 
 ## Why
@@ -141,6 +142,7 @@ openspecializer/
   attest.py      signed in-toto / DSSE promotion provenance
   resilience.py  retries, rate limiting, circuit breaking for remote models
   ops.py         plan / status / diff / Prometheus metrics / continuous cycle
+  doctor.py      installation and environment diagnosis
   telemetry/     event stream, JSONL + OpenTelemetry sinks, resource probes
   agents.py      least-privilege stage agents
   engine.py      orchestrator (retries, gates, rollback, checkpoint/resume)

@@ -97,10 +97,17 @@ class ModelClient(Protocol):
 
 
 # Tier economics for the reference backend (deterministic latency/cost model).
-TIER_ECONOMICS: dict[str, dict[str, float]] = {  # nosec B105
-    "small": {"base_ms": 20.0, "ms_per_token": 0.4, "usd_per_1k_tokens": 0.0002},
-    "standard": {"base_ms": 60.0, "ms_per_token": 1.0, "usd_per_1k_tokens": 0.002},
-    "large": {"base_ms": 180.0, "ms_per_token": 2.5, "usd_per_1k_tokens": 0.015},
+@dataclass(frozen=True)
+class TierEconomics:
+    base_ms: float
+    ms_per_token: float
+    usd_per_1k_tokens: float
+
+
+TIER_ECONOMICS: dict[str, TierEconomics] = {
+    "small": TierEconomics(20.0, 0.4, 0.0002),
+    "standard": TierEconomics(60.0, 1.0, 0.002),
+    "large": TierEconomics(180.0, 2.5, 0.015),
 }
 
 
@@ -194,7 +201,7 @@ class ReferenceModel:
             key=lambda t: (-(float((self.W[k] + INSTRUCTION_WEIGHT * self.prior[k]) @ featurize(t))), t),
         )[:3]
         n_tokens = len(toks) + self.spec.prompt.prompt_tokens + 1
-        latency = self.econ["base_ms"] + self.econ["ms_per_token"] * n_tokens
+        latency = self.econ.base_ms + self.econ.ms_per_token * n_tokens
         return Prediction(
             label=self.labels[k],
             confidence=float(np.exp(lp[k])),
@@ -202,7 +209,7 @@ class ReferenceModel:
             output_text=f"{self.labels[k]}",
             latency_ms=latency,
             tokens=n_tokens,
-            cost_usd=self.econ["usd_per_1k_tokens"] * n_tokens / 1000.0,
+            cost_usd=self.econ.usd_per_1k_tokens * n_tokens / 1000.0,
         )
 
     def describe(self) -> dict[str, Any]:

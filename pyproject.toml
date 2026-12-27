@@ -1,20 +1,20 @@
 [build-system]
-requires = ["setuptools >= 68"]
+requires = ["setuptools >= 77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "openspecializer"
-version = "0.5.0"
+version = "0.6.0"
 description = "Deterministic, governed multi-agent adaptation engine that specializes foundation models (APO, LoRA, DPO, adaptive routing) behind fail-closed audit gates."
 readme = { file = "README.md", content-type = "text/markdown" }
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["llm", "fine-tuning", "lora", "dpo", "prompt-optimization", "mlops", "evaluation", "governance"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -77,6 +77,8 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q --strict-markers"
+# Zero tolerance: any warning (including unclosed sockets/files) fails the suite.
+filterwarnings = ["error"]
 markers = [
     "integration: requires optional heavy dependencies (torch/peft/trl)",
 ]

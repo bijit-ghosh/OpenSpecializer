@@ -17,8 +17,8 @@ import json
 import tarfile
 from pathlib import Path, PurePosixPath
 
+from openspecializer.core.config import read_run_config
 from openspecializer.core.errors import IntegrityError
-from openspecializer.core.schemas import RunConfig
 
 MANIFEST = "BUNDLE_MANIFEST.json"
 _TOP_FILES = ("config.json", "auditor_pubkey.hex", "transitions.jsonl")
@@ -46,7 +46,7 @@ def export_bundle(run_dir: str | Path, out: str | Path) -> str:
     members = _members(d)
     manifest = {
         "format": "openspecializer-evidence-bundle/1",
-        "run_id": RunConfig.model_validate_json((d / "config.json").read_text()).run_id,
+        "run_id": read_run_config(d).run_id,
         "files": {name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest() for name, p in members},
     }
     tar_buf = io.BytesIO()

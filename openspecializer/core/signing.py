@@ -30,7 +30,12 @@ class VerifyingKey:
 
     @classmethod
     def from_bytes(cls, raw: bytes) -> VerifyingKey:
-        return cls(Ed25519PublicKey.from_public_bytes(raw))
+        try:
+            return cls(Ed25519PublicKey.from_public_bytes(raw))
+        except ValueError as exc:
+            raise ConfigError(
+                f"invalid Ed25519 public key: expected 32 bytes (64 hex chars), got {len(raw)}"
+            ) from exc
 
     def to_bytes(self) -> bytes:
         return _raw_public(self._pub)
@@ -66,7 +71,18 @@ class SigningKey:
 
     @classmethod
     def from_pem_file(cls, path: str | Path) -> SigningKey:
-        key = serialization.load_pem_private_key(Path(path).read_bytes(), password=None)
+        try:
+            data = Path(path).read_bytes()
+        except OSError as exc:
+            raise ConfigError(f"cannot read key file {path}: {exc.strerror or exc}") from exc
+        try:
+            key = serialization.load_pem_private_key(data, password=None)
+        except TypeError as exc:  # encrypted PEM
+            raise ConfigError(
+                f"{path}: encrypted private keys are not supported (use a KMS/HSM mount)"
+            ) from exc
+        except ValueError as exc:
+            raise ConfigError(f"{path} is not a valid PEM private key (generate one with `keygen`)") from exc
         if not isinstance(key, Ed25519PrivateKey):
             raise ConfigError("auditor key must be an Ed25519 private key")
         return cls(key)

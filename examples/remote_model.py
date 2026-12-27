@@ -90,6 +90,7 @@ def main(out: Path) -> int:
             res = engine.run()
     finally:
         httpd.shutdown()
+        httpd.server_close()
     print(res.run_id, res.final_state, res.blocked_by)
     return 0 if res.promoted else 2
 

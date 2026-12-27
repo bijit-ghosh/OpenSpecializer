@@ -5,6 +5,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:   # rehearse a release without tagging (artifacts are uploaded, nothing is published)
 
 permissions:
   contents: read
@@ -13,8 +14,8 @@ jobs:
   gate-and-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: python -m pip install --upgrade pip setuptools wheel
@@ -25,8 +26,13 @@ jobs:
       # Software bill of materials for the release environment (CycloneDX JSON).
       - run: cyclonedx-py environment --output-format JSON --output-file sbom.cdx.json
       - run: sha256sum dist/* sbom.cdx.json readiness-report.json > SHA256SUMS
+      - name: Smoke-test the built wheel in a clean venv
+        run: |
+          python -m venv /tmp/venv && /tmp/venv/bin/pip install dist/*.whl && /tmp/venv/bin/pip check
+          PATH=/tmp/venv/bin:$PATH PY=/tmp/venv/bin/python PYTHONWARNINGS=error scripts/smoke_cli.sh
       - run: docker build -t openspecializer:${{ github.ref_name }} .
-      - uses: actions/upload-artifact@v4
+      - run: IMAGE=openspecializer:${{ github.ref_name }} PY=/tmp/venv/bin/python scripts/smoke_cli.sh
+      - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: |

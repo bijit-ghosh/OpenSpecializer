@@ -194,7 +194,7 @@ def _emit(obj: object) -> None:
 def cmd_plan(args: argparse.Namespace) -> int:
     from openspecializer.ops import plan_summary
 
-    summary = plan_summary(load_config(args.config))
+    summary = plan_summary(load_config(args.config), base_dir=args.base_dir)
     _emit(summary)
     return 1 if summary["problems"] else 0
 
@@ -240,6 +240,23 @@ def cmd_verify_attestation(args: argparse.Namespace) -> int:
         }
     )
     return 0 if p["promoted"] or not args.require_promoted else 6
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from openspecializer.doctor import render, run_doctor
+
+    report = run_doctor(
+        key_path=args.key,
+        config=args.config,
+        base_dir=args.base_dir,
+        workdir=args.workdir,
+        api_key_envs=args.api_key_env or None,
+    )
+    if args.json:
+        _emit(report)
+    else:
+        print(render(report))
+    return 0 if report["healthy"] else 1
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -413,6 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pl = sub.add_parser("plan", help="dry run: lint a config and show path, gates and budget totals")
     pl.add_argument("--config", required=True)
+    pl.add_argument("--base-dir", default=".", help="base for relative dataset paths (as for run)")
     pl.set_defaults(fn=cmd_plan)
 
     st = sub.add_parser("status", help="current state of a run (incl. pending approvals)")
@@ -436,6 +454,19 @@ def build_parser() -> argparse.ArgumentParser:
     va.add_argument("--run-dir", help="also check the attestation matches this run directory")
     va.add_argument("--require-promoted", action="store_true", help="exit 6 unless the run was promoted")
     va.set_defaults(fn=cmd_verify_attestation)
+
+    dr = sub.add_parser("doctor", help="diagnose installation, keys, workdir, config and data before a run")
+    dr.add_argument("--key", help="auditor key (PEM); default: $OPENSPECIALIZER_AUDITOR_KEY_PATH")
+    dr.add_argument("--config", help="also validate this config and pre-flight its data files")
+    dr.add_argument("--base-dir", default=".", help="base for relative dataset paths (as for run)")
+    dr.add_argument("--workdir", default="runs", help="run directory root to check for writability")
+    dr.add_argument(
+        "--api-key-env",
+        action="append",
+        help="env var a remote endpoint needs (repeatable; value never shown)",
+    )
+    dr.add_argument("--json", action="store_true")
+    dr.set_defaults(fn=cmd_doctor)
 
     ex = sub.add_parser("explain", help="why a run passed/blocked, with remediation for each finding")
     ex.add_argument("run_dir")
@@ -479,16 +510,37 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+DEBUG_ENV = "OPENSPECIALIZER_DEBUG"
+
+
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point. Expected failures print one ``error:`` line and exit 1 (130 on Ctrl-C);
+    set ``OPENSPECIALIZER_DEBUG=1`` to get the full traceback instead."""
     args = build_parser().parse_args(argv)
+    debug = os.environ.get(DEBUG_ENV, "") not in ("", "0")
     try:
         rc: int = args.fn(args)
-    except OpenSpecializerError as exc:
-        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
-        return 1
     except BrokenPipeError:  # e.g. `openspecializer plan ... | head`
         sys.stderr.close()
         return 0
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    except OpenSpecializerError as exc:
+        if debug:
+            raise
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    except FileNotFoundError as exc:
+        if debug:
+            raise
+        print(f"error: file not found: {exc.filename}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
+        if debug:
+            raise
+        print(f"error: {type(exc).__name__}: {exc} (set {DEBUG_ENV}=1 for a traceback)", file=sys.stderr)
+        return 1
     return rc
 
 

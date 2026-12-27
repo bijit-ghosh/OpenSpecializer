@@ -14,6 +14,30 @@ export OPENSPECIALIZER_AUDITOR_KEY_PATH=/secure/auditor.pem
   against the key recorded in it, which must be in the set. Drop the old key once no run you rely on still needs it.
 * Without a key the engine refuses to start (`ConfigError ... fail-closed`). `--ephemeral-key` is for development.
 
+## Before the first run: `doctor` and `plan`
+
+```bash
+openspecializer doctor --key /secure/auditor.pem --config configs/<domain>.yaml --workdir /var/lib/openspecializer/runs \
+    --api-key-env MY_LLM_KEY        # repeatable; values are never printed
+openspecializer plan --config configs/<domain>.yaml      # path, gates, budgets, data pre-flight
+```
+
+`doctor` checks the Python version, dependencies, an Ed25519 sign/verify/tamper self-test, and the auditor key. The
+key must load, and it fails if group or others can read it: anyone who can read the key can forge verdicts. It also
+checks that the workdir is writable, that there is free disk space, that the config is valid with its data files
+present, whether the dataset hash is pinned, and that required credentials are set. Each problem is reported as
+OK/WARN/FAIL with a one-line fix; any FAIL exits 1, so it can gate a deployment. It never contacts the network.
+
+`plan` exits 1 on any problem, including a missing, empty or malformed dataset, golden or must-pass file, or a
+dataset that would not match its pinned `expected_sha256`. It also prints the dataset's hash, ready to pin.
+
+## Errors
+
+Misuse never produces a traceback. A missing or malformed config is reported with its line and column, and every
+invalid field is listed as `field.path: problem` (unknown fields get a *did you mean* suggestion). A missing,
+unreadable, malformed or encrypted key file, a malformed public key, or a directory that is not a run each produce
+one `error:` line and exit 1. Set `OPENSPECIALIZER_DEBUG=1` to get the full traceback instead. Ctrl-C exits 130.
+
 ## Running
 
 ```bash
@@ -125,6 +149,17 @@ The scorecard gates are: required files and docs, lint and format, strict typing
 least 90% coverage, end-to-end promotion with significance, bit-for-bit reproducibility, tamper detection,
 fail-closed behavior, no false rollbacks across 8 independent seeds, drift detection with rollback, blocking an
 injectable candidate, the human-approval quorum flow, a staged rollout that halts on drift, and a byte-identical
-evidence-bundle roundtrip. Releases also run `pip-audit` and attach a CycloneDX SBOM and `SHA256SUMS`; CI runs the
-dependency audit on every push. CI runs it on every push. Tagging `v*` on `main` runs it again, builds the wheel and the
-container, and attaches the report. Promote a tag only when the scorecard is green.
+evidence-bundle roundtrip.
+
+CI runs the scorecard and a dependency audit (`pip-audit`) on every push, with every warning treated as an error
+(`filterwarnings = ["error"]`, bandit at all severities). It also rehearses the release on every push:
+
+* it builds the sdist and wheel and fails on any build warning;
+* it installs the wheel into a clean virtualenv and runs `scripts/smoke_cli.sh`, which drives every CLI command from
+  outside the source tree and asserts each exit code, with `PYTHONWARNINGS=error`;
+* it generates the SBOM;
+* it builds the container, checks that it runs as a non-root user, and runs the same smoke test inside it
+  (`IMAGE=... scripts/smoke_cli.sh`).
+
+Tagging `v*` on `main` (or running the Release workflow manually) repeats all of this and attaches the wheel, the
+readiness report, a CycloneDX SBOM and `SHA256SUMS`. Promote a tag only when the scorecard is green.

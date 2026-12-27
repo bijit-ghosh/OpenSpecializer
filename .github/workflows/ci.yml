@@ -18,8 +18,8 @@ jobs:
     name: Lint, types, security
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -27,14 +27,14 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy openspecializer
-      - run: bandit -q -c pyproject.toml -r openspecializer -lll
+      - run: bandit -q -c pyproject.toml -r openspecializer
 
   supply-chain:
     name: Dependency audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
@@ -51,8 +51,8 @@ jobs:
       matrix:
         python: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
           cache: pip
@@ -64,15 +64,44 @@ jobs:
     needs: [quality, tests]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
           cache: pip
       - run: pip install -e ".[dev,otel]"
       - run: python scripts/production_readiness.py --skip-tests --json readiness-report.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: readiness-report
           path: readiness-report.json
+
+  package:
+    name: Package, container and CLI smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: python -m pip install --upgrade pip build
+      # The build must be warning-free (deprecated metadata turns into hard errors later).
+      - name: Build sdist and wheel
+        run: |
+          python -m build --outdir dist . 2>&1 | tee build.log
+          ! grep -iE "warning|deprecat" build.log
+      # Install the wheel (not the source tree) into a clean venv and drive every CLI command.
+      - name: Smoke-test the installed wheel
+        run: |
+          python -m venv /tmp/venv
+          /tmp/venv/bin/pip install dist/*.whl
+          /tmp/venv/bin/pip check
+          PATH=/tmp/venv/bin:$PATH PY=/tmp/venv/bin/python PYTHONWARNINGS=error scripts/smoke_cli.sh
+      - run: /tmp/venv/bin/pip install cyclonedx-bom && /tmp/venv/bin/cyclonedx-py environment --output-format JSON --output-file sbom.cdx.json
+      - name: Build the container image and smoke-test it
+        run: |
+          docker build -t openspecializer:ci .
+          test "$(docker run --rm --entrypoint id openspecializer:ci -u)" = "10001"   # runs as non-root
+          IMAGE=openspecializer:ci PY=/tmp/venv/bin/python scripts/smoke_cli.sh

@@ -16,7 +16,7 @@ typecheck:
 	mypy openspecializer
 
 security:
-	bandit -q -c pyproject.toml -r openspecializer -lll
+	bandit -q -c pyproject.toml -r openspecializer
 
 docs:
 	python -m openspecializer.auditor.catalog

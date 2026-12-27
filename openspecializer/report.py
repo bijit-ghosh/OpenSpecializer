@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from openspecializer.core.artifacts import ArtifactStore
+from openspecializer.core.config import read_run_config
 from openspecializer.core.errors import IntegrityError
-from openspecializer.core.schemas import RunConfig, SignedVerdict
+from openspecializer.core.schemas import SignedVerdict
 from openspecializer.core.signing import VerifyingKey
 from openspecializer.core.state_machine import StateMachine
 
@@ -50,7 +51,7 @@ def build_report(run_dir: str | Path) -> dict[str, Any]:
     ver = verify_run_dir(d)
     if not ver.ok:
         raise IntegrityError(f"refusing to report on an unverifiable run: {ver.errors}")
-    cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+    cfg = read_run_config(d)
     key = VerifyingKey.from_bytes(bytes.fromhex((d / "auditor_pubkey.hex").read_text().strip()))
     sm = StateMachine(cfg.run_id, key, d / "transitions.jsonl")
     store = ArtifactStore(d / "artifacts")

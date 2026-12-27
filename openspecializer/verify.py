@@ -10,8 +10,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openspecializer.core.artifacts import ArtifactStore
-from openspecializer.core.errors import IntegrityError
-from openspecializer.core.schemas import RunConfig, SignedVerdict
+from openspecializer.core.config import read_run_config
+from openspecializer.core.errors import ConfigError, IntegrityError
+from openspecializer.core.schemas import SignedVerdict
 from openspecializer.core.signing import SigningKey, VerifyingKey
 from openspecializer.core.state_machine import StateMachine
 
@@ -33,7 +34,15 @@ class VerifyReport:
 
 def parse_keys(spec: str) -> list[VerifyingKey]:
     """Comma-separated hex public keys -> verifying keys (a trusted set, for key rotation)."""
-    keys = [VerifyingKey.from_bytes(bytes.fromhex(h.strip())) for h in spec.split(",") if h.strip()]
+    keys = []
+    for h in (x.strip() for x in spec.split(",")):
+        if not h:
+            continue
+        try:
+            raw = bytes.fromhex(h)
+        except ValueError as exc:
+            raise ConfigError(f"invalid public key {h[:16]!r}: not hex (expected 64 hex chars)") from exc
+        keys.append(VerifyingKey.from_bytes(raw))
     if not keys:
         raise IntegrityError("no trusted public keys given")
     return keys
@@ -55,7 +64,7 @@ def trusted_key_for(run_dir: str | Path, trusted: VerifyingKey | list[VerifyingK
 
 def verify_run_dir(run_dir: str | Path, verifying_key: VerifyingKey | None = None) -> VerifyReport:
     d = Path(run_dir)
-    cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+    cfg = read_run_config(d)
     key = verifying_key or VerifyingKey.from_bytes(
         bytes.fromhex((d / "auditor_pubkey.hex").read_text().strip())
     )
@@ -106,7 +115,7 @@ def replay(run_dir: str | Path, auditor_key: SigningKey, base_dir: str | Path = 
     from openspecializer.engine import Engine
 
     d = Path(run_dir)
-    cfg = RunConfig.model_validate_json((d / "config.json").read_text())
+    cfg = read_run_config(d)
     original = StateMachine(cfg.run_id, auditor_key.verifying_key, d / "transitions.jsonl").head_hash
     with (
         tempfile.TemporaryDirectory() as tmp,

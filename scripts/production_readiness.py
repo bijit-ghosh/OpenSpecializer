@@ -94,7 +94,7 @@ def main() -> int:
         tool_gate(
             "security_scan",
             "security",
-            [py, "-m", "bandit", "-q", "-c", "pyproject.toml", "-r", "openspecializer", "-lll"],
+            [py, "-m", "bandit", "-q", "-c", "pyproject.toml", "-r", "openspecializer"],
         )
     )
     if not args.skip_tests:

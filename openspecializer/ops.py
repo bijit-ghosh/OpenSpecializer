@@ -9,14 +9,48 @@ import re
 from pathlib import Path
 from typing import Any
 
+from openspecializer.core.config import read_run_config
+from openspecializer.core.errors import OpenSpecializerError
 from openspecializer.core.schemas import RunConfig, SignedVerdict
 from openspecializer.core.signing import SigningKey, VerifyingKey
 from openspecializer.core.state_machine import StateMachine
 from openspecializer.core.states import TERMINAL_STATES, State
 
 
-def plan_summary(cfg: RunConfig) -> dict[str, Any]:
-    """What a run *would* do, without executing anything (config lint + budget totals)."""
+def _data_problems(cfg: RunConfig, base_dir: Path) -> tuple[list[str], dict[str, Any]]:
+    """Pre-flight the dataset files the run will read (same resolution as the engine)."""
+    from openspecializer.core.hashing import dataset_hash
+    from openspecializer.data.hygiene import load_jsonl
+
+    problems: list[str] = []
+    info: dict[str, Any] = {}
+    ds = cfg.dataset
+    for role, rel in (("dataset", ds.path), ("golden", ds.golden_path), ("must_pass", ds.must_pass_path)):
+        if rel is None:
+            continue
+        p = Path(rel) if Path(rel).is_absolute() else base_dir / rel
+        if not p.is_file():
+            problems.append(f"{role} file not found: {p}")
+            continue
+        try:
+            rows = load_jsonl(p)
+        except OpenSpecializerError as exc:
+            problems.append(f"{role} file is malformed: {exc}")
+            continue
+        info[role] = {"path": str(p), "records": len(rows)}
+        if not rows:
+            problems.append(f"{role} file is empty: {p}")
+        if role == "dataset" and rows:
+            actual = dataset_hash(rows)
+            info[role]["sha256"] = actual
+            if ds.expected_sha256 is not None and actual != ds.expected_sha256:
+                problems.append(f"dataset hash {actual} != pinned expected_sha256 (ingest gate would BLOCK)")
+    return problems, info
+
+
+def plan_summary(cfg: RunConfig, base_dir: str | Path | None = None) -> dict[str, Any]:
+    """What a run *would* do, without executing anything: config lint, data pre-flight and
+    budget totals. ``base_dir`` resolves relative data paths exactly as ``run`` does."""
     from openspecializer.engine import plan
     from openspecializer.policy import get_check
 
@@ -26,6 +60,8 @@ def plan_summary(cfg: RunConfig) -> dict[str, Any]:
     problems = [f"unknown policy check {n!r} (would BLOCK promotion)" for n in unknown]
     if cfg.governance.quorum == 0 and cfg.governance.approvers:
         problems.append("approvers configured but quorum is 0 (approvals will not be required)")
+    data_problems, data = _data_problems(cfg, Path(base_dir) if base_dir is not None else Path.cwd())
+    problems += data_problems
     return {
         "run_id": cfg.run_id,
         "config_hash": cfg.config_hash,
@@ -50,12 +86,13 @@ def plan_summary(cfg: RunConfig) -> dict[str, Any]:
             "canary_weight": cfg.routing.canary_weight,
             "ramp": list(cfg.monitor.ramp) or [cfg.routing.canary_weight],
         },
+        "data": data,
         "problems": problems,
     }
 
 
 def _load(run_dir: Path) -> tuple[RunConfig, StateMachine]:
-    cfg = RunConfig.model_validate_json((run_dir / "config.json").read_text())
+    cfg = read_run_config(run_dir)
     key = VerifyingKey.from_bytes(bytes.fromhex((run_dir / "auditor_pubkey.hex").read_text().strip()))
     return cfg, StateMachine(cfg.run_id, key, run_dir / "transitions.jsonl")
 

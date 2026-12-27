@@ -39,9 +39,15 @@ Transport = Callable[[str, bytes, dict[str, str], float], dict[str, Any]]
 
 def _http_transport(url: str, body: bytes, headers: dict[str, str], timeout: float) -> dict[str, Any]:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # nosec B310
-        data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-        return data
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310  # nosec B310
+            data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+            return data
+    except urllib.error.HTTPError as exc:
+        # An HTTPError owns the open response; close it so failed/retried calls never leak a
+        # connection. Its status code and headers (Retry-After) stay readable after close().
+        exc.close()
+        raise
 
 
 def parse_label(text: str, labels: tuple[str, ...]) -> tuple[str, float]:
